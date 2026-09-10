@@ -1,0 +1,10 @@
+# ferramentas compiladas e arquivos objeto
+/compilador_c/bin/
+/simulador_completo/bin/
+*.o
+*.mob
+# saídas dos atalhos para trabalhos
+/build/
+# assembly gerado pelo compilador C
+/compilador_c/exemplos/*.asm
+/compilador_c/rt/biblioteca.asm
