@@ -36,7 +36,8 @@ dispositivos simulados.
 - Dispositivos simulados (secção 13, tabela 17): console (porta 0001/0002,
   interrupção 8), disco com 2 unidades (portas 0010-0015, interrupção 9),
   relógio (portas 0020-0023, interrupção 10) e controlador de máscara de
-  interrupções externas (porta 0030).
+  interrupções externas (porta 0030). O dispositivo aleatório do T1
+  usa a porta 0033 e devolve um novo valor de 8 bits a cada leitura.
 
 ## Simplificações assumidas
 
@@ -62,6 +63,9 @@ relógio do processador" (secção 13) foi interpretada como "a cada instrução
 executada" (não há um clock de hardware real para basear isso). Ao bater no
 limite, o contador volta a zero automaticamente, para servir como
 temporizador periódico; o PDF não diz se isso deveria acontecer.
+
+**Gerador pseudoaleatório**: ao criar os dispositivos, o simulador inicializa
+o gerador com `time(NULL)`. Cada leitura da porta `0033` devolve os 8 LSBs do próximo valor.
 
 **Portas de entrada/saída de 8 bits, sempre**: os dispositivos simulados
 (tabela 17) são registrados individuais de 8 bits em portas próprias —

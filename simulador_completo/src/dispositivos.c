@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 
 #define DISCO_TICKS_OPERACAO 20
 #define DISCO_TAM_UNIDADE (DISCO_FACES * DISCO_TRILHAS * DISCO_SETORES * DISCO_TAM_SETOR)
@@ -43,6 +44,9 @@ disp_t *disp_cria(mem_t *mem)
 {
   disp_t *d = calloc(1, sizeof(disp_t));
   d->mem = mem;
+  // adicionado para o t1, o dispositivo aleat usa a hora do computador como semente
+  srand((unsigned)time(NULL));
+
   for (int u = 0; u < DISCO_UNIDADES; u++) {
     d->disco[u].dados = calloc(1, DISCO_TAM_UNIDADE);
   }
@@ -221,6 +225,7 @@ uint8_t disp_le_byte(disp_t *d, uint16_t porta)
     case PORTA_RELOGIO_LIM_ALTO: return (uint8_t)(d->rel_limite >> 8);
     case PORTA_RELOGIO_LIM_BAIXO: return (uint8_t)(d->rel_limite & 0xFF);
     case PORTA_CTRL_INTERRUPCOES: return d->mascara;
+    case PORTA_ALEATORIO: return (uint8_t)(rand() & 0xFF);
     default: return 0;
   }
 }

@@ -324,6 +324,7 @@ Executa código objeto Mancha, simulando um computador completo: banco de memór
 | `0020`–`0021` | contador do relógio |
 | `0022`–`0023` | limite do relógio (gera interrupção quando o contador o alcança) |
 | `0030` | controlador de interrupções externas (habilita/desabilita cada uma das interrupções 8 a 15) |
+| `0033` | número pseudoaleatório de 8 bits (novo valor a cada leitura) |
 
 | Interrupção | Origem |
 |:---:|---|

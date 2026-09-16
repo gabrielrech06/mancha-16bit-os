@@ -1,22 +1,11 @@
-// o runtime do mancha não disponibiliza o time() de <time.h> nem algum outro acesso ao horario real.
-// mantendo o simulador original, usei a lógica de usar um contador até alguma entrada como semente.
+// a porta 0x0033 pertence ao dispositivo de aleatoriedade que foi adicionado ao simulador para o t1.
+// cada leitura fornece um novo valor de 8 bits [0, 255].
 
 #include "mancha.h"
 
 int main(void) {
-    int semente = 0, num;
-    puts("envie uma entrada para gerar o numero aleatorio:");
-
-    // porta 2, bit 1: tem algum caractere na fila?
-    while((mancha_in(2) & 2) == 0) {
-        semente = semente + 1;
-        if(semente == 32767) semente = 0;
-    }
-
-    while(getchar() != '\n'); // apenas para limpar a fila ao reiniciar a execução e gerar outro número
-
-    num = (29 * (semente % 1024) + 7) % 1024;
-
+    int num;
+    num = mancha_in(0x0033);
     puts("numero aleatorio:");
     print_int(num);
     putchar('\n');
