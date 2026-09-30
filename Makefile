@@ -5,10 +5,10 @@
 # (seu exemplo exemplos/multitarefa_c/ tem um escalonador escrito em C,
 # compilado pelo mcc).
 
-.PHONY: all simulador_completo compilador_c bios_mancha \
-        clean clean-simulador_completo clean-compilador_c clean-bios_mancha
+.PHONY: all simulador_completo compilador_c bios_mancha t2 executar-t2 \
+	clean clean-simulador_completo clean-compilador_c clean-bios_mancha clean-t2
 
-all: simulador_completo compilador_c bios_mancha
+all: simulador_completo compilador_c bios_mancha t2
 
 simulador_completo:
 	$(MAKE) -C simulador_completo all
@@ -19,7 +19,7 @@ compilador_c: simulador_completo
 bios_mancha: simulador_completo compilador_c
 	$(MAKE) -C bios_mancha all
 
-clean: clean-compilador_c clean-bios_mancha clean-simulador_completo
+clean: clean-t2 clean-compilador_c clean-bios_mancha clean-simulador_completo
 
 clean-simulador_completo:
 	$(MAKE) -C simulador_completo clean
@@ -32,7 +32,7 @@ clean-bios_mancha:
 
 # atalhos para os programas C de trabalhos, ex:
 # make trabalho ARQ=T1/t1-gerador-num-aleatorio.c
-# make executar ARQ=T2/programa.c
+# make executar ARQ=T1/programa.c
 ARQ ?=
 FONTE = $(patsubst %.c,%,$(ARQ)).c
 SAIDA = build/$(patsubst %.c,%,$(ARQ))
@@ -51,3 +51,14 @@ trabalho:
 executar: trabalho
 	$(MAKE) -C simulador_completo simulador
 	./simulador_completo/bin/simulador "$(SAIDA).mob"
+
+# atalhos para o T2
+# make t2, make executar-t2
+t2: bios_mancha
+	$(MAKE) -C T2 all
+
+executar-t2: t2
+	$(MAKE) -C T2 executar
+
+clean-t2:
+	$(MAKE) -C T2 clean

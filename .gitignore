@@ -8,3 +8,4 @@
 # assembly gerado pelo compilador C
 /compilador_c/exemplos/*.asm
 /compilador_c/rt/biblioteca.asm
+/T2/kernel.asm
