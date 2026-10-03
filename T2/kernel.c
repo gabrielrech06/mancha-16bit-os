@@ -3,19 +3,27 @@
 #define TAM_PILHA 256
 #define DISPONIVEL 0
 #define PRONTO 1
+#define BLOQUEADO 2
+#define SEM_BLOQUEIO 3
+#define ESPERA_LEITURA 4
+#define ESPERA_ESCRITA 5
+#define ESPERA_PROCESSO 6
 
 
 // struct de um processo
 struct Processo {
     int pid;                // identificador do processo
-    int estado;             // estado atual da entrada na tabela, se está DISPONIVEL ou PRONTO para execução
+    int estado;             // estado atual da entrada na tabela (DISPONIVEL, PRONTO ou BLOQUEADO)
     int quadro[16];         // guarda as palavras que `rete` restaura (r0-ip, depois sr-dl. o sp fica em quadro[6], ip quadro[7])
     int pilha[TAM_PILHA];   // pilha de execução do processo
+    int motivo_bloqueio;    // motivo do bloqueio, logo, o que o processo precisa para voltar a PRONTO
+    int pid_esperando;      // PID do processo que está se esperando a morte
+    int char_pendente;      // caractere pendente para escrita
 };
 
 int processo_atual = -1; // guardaum  índice da tabela, uso do -1 para indicar que nenhum processo está em execução
 int proximo_pid = 1;    // contador para ter identificadores únicos
-int pid_filho;  // pid do filho, retornado ao criar um novo processo
+int pid_filho; // PID compartilhado entre init e filho para demonstração
 
 
 struct Processo processos[MAX_PROCESSOS]; // o vetor/tabela de processos
@@ -23,10 +31,20 @@ struct Processo processos[MAX_PROCESSOS]; // o vetor/tabela de processos
 int so_cria_processo(int end_inicio);
 int cria_processo(int end_inicio);  // função implementada em ponte.asm, já q o mcc não oferece trap em C e uma chamada C passa o argumento na pilha (a syscall espera em r0 e r1)
 int mata_processo(int pid); // função implementada em ponte.asm
+int espera_processo(int pid); // função implementada em ponte.asm
+int le_caractere(); // syscall de leitura implementada em ponte.asm
+int escreve_caractere(int c); // syscall de escrita implementada em ponte.asm
 
+// acesso ao console para o C do kernel, executado em modo supervisor!
+int console_tem_entrada(); // quantidade de caracteres disponíveis no buffer da BIOS
+int console_le(); // retira um caractere, deve ser chamado só quando tem entrada
+int console_pode_escrever(); // diferente de 0 se o console aceita um caractere de saída
+void console_escreve(int c); // escreve um caractere no console
+
+// demonstração: o filho morre, o init volta da espera, lê e escreve um caractere e termina.
 // segundo processo criado pelo `init`
 void filho() {
-    mata_processo(pid_filho); // filho se mata, CPU deve parar (halt)
+    mata_processo(pid_filho); // filho se mata e desbloqueia o init que esperava por ele
 
     for(;;) {}
 }
@@ -34,7 +52,10 @@ void filho() {
 // o primeiro processo do SO!
 void init() {
     pid_filho = cria_processo((int)filho);
-    mata_processo(1); // mata o processo init, o filho deve sobreviver e passar a executar na CPU
+    espera_processo(pid_filho); // bloqueia o init e só retorna depois da morte do filho
+    int caractere_lido = le_caractere(); // sem entrada, init bloqueia. ao receber um caractere, retoma
+    escreve_caractere(caractere_lido); // escreve no console o caractere que acabou de ler
+    mata_processo(1);  // init retomou a execução e se mata, agora sem processos vivos, CPU deve parar
 
     for(;;) {}
 }
@@ -109,6 +130,16 @@ int so_escalona() {
     return -1;
 }
 
+// retorna se ainda tem processos vivos (PRONTOS ou BLOQUEADOS).
+// a ponte usa isso quando não tem processo PRONTO: só termina se todos morreram.
+int so_tem_processos_vivos() {
+    for(int i = 0; i < MAX_PROCESSOS; i++) {
+        if(processos[i].estado != DISPONIVEL) return 1;
+    }
+
+    return 0;
+}
+
 
 // cria um processo pronto para executar 
 // retorna o pid do novo processo criado, ou -1 se a tabela de processos estar cheia
@@ -137,23 +168,74 @@ int so_cria_processo(int end_inicio) {
     // o restante do quadro começa zerado mesmo
 
     processos[pos_disp].estado = PRONTO;
+    processos[pos_disp].motivo_bloqueio = SEM_BLOQUEIO;
+    processos[pos_disp].pid_esperando = 0;
+    processos[pos_disp].char_pendente = 0;
     return processos[pos_disp].pid;
 }
 
+// busca um processo vivo (ou seja, PRONTO ou BLOQUEADO) pelo PID.
+// retorna o índice na tabela, ou -1 se não encontrar.
+int busca_processo(int pid) {
+    for(int i = 0; i < MAX_PROCESSOS; i++) {
+        if(processos[i].estado != DISPONIVEL && processos[i].pid == pid) return i;
+    }
+
+    return -1;
+}
+
+// bloqueia o processo atual até a morte do PID passado como argumento.
+// retorna 0 se registrou a espera, ou -1 se a espera é inválida.
+int so_espera_processo(int pid) {
+    if(processo_atual == -1) return -1;
+
+    int indice = busca_processo(pid);
+    if(indice == -1 || indice == processo_atual) return -1;     // não pode esperar um processo inexistente nem a própria morte
+
+    processos[processo_atual].motivo_bloqueio = ESPERA_PROCESSO;
+    processos[processo_atual].pid_esperando = pid;
+    processos[processo_atual].estado = BLOQUEADO;
+    return 0;
+}
+
+// trata a espera e prepara a troca de processo.
+// retorna -1 se a espera é inválida, 1 se preparou o quadro de outro processo e 2 se não há processo PRONTO.
+int so_espera_e_escalona(int pid, int *quadro_temp) {
+    salva_quadro(quadro_temp);  // guarda o contexto do chamador
+
+    if(so_espera_processo(pid) == -1) return -1;    // espera inválida
+
+    so_escalona();  // escolhe outro processo, já que o chamador deixou de estar PRONTO
+
+    if(restaura_quadro(quadro_temp)) return 1;  // preparou o contexto do novo escolhido
+
+    return 2;   // chegou aqui, não tem processo PRONTO
+}
+
+
+// desbloqueia todos os processos que esperavam a morte do PID passado como argumento.
+void so_desbloqueia_esperando(int pid) {
+    for(int i = 0; i < MAX_PROCESSOS; i++) {
+        if(processos[i].estado == BLOQUEADO && processos[i].motivo_bloqueio == ESPERA_PROCESSO && processos[i].pid_esperando == pid) {
+            processos[i].quadro[0] = 0; // retorno de sucesso da syscall em r0
+            processos[i].motivo_bloqueio = SEM_BLOQUEIO;
+            processos[i].pid_esperando = 0;
+            processos[i].estado = PRONTO;
+        }
+    }
+}
 
 // mata.
 // mata liberando a entrada na tabela de processos, então um novo processo pode ocupar aquela entrada.
 // retorna 0 se conseguiu matar, -1 se não matou por não achar pelo `pid` fornecido. 
 int so_mata_processo(int pid) {
-    for(int i = 0; i < MAX_PROCESSOS; i++) {
-        if(processos[i].estado != DISPONIVEL && processos[i].pid == pid) {
-            processos[i].estado = DISPONIVEL;
-            processos[i].pid = 0;
-            return 0;
-        }
-    }
+    int indice = busca_processo(pid);
+    if(indice == -1) return -1;
 
-    return -1;
+    processos[indice].estado = DISPONIVEL;
+    processos[indice].pid = 0;
+    so_desbloqueia_esperando(pid);
+    return 0;
 }
 
 // trata a morte e decide se deve continuar, trocar de processo ou parar.
@@ -180,5 +262,102 @@ int so_mata_e_escalona(int pid, int *quadro_temp) {
     // o atual morreu, se outro processo foi escolhido, copia o quadro dele para o `rete`
     if(restaura_quadro(quadro_temp)) return 1;
     // chegou aqui, então `restaura_quadro` retornou 0, então o processo atual morreu e não tem processo PRONTO na tabela de processos
+    return 2;
+}
+
+// realiza a leitura ou bloqueia o processo por falta de entrada.
+// é chamado pelo tratamento da syscall depois de salvar o quadro.
+void so_le() {
+    if(processo_atual == -1) return;
+
+    if(console_tem_entrada()) {
+        processos[processo_atual].quadro[0] = console_le();
+        return;
+    }
+
+    processos[processo_atual].motivo_bloqueio = ESPERA_LEITURA;
+    processos[processo_atual].estado = BLOQUEADO;
+}
+
+// salva o contexto, trata a leitura e prepara o processo que vai executar.
+// retorna -1 se não tem chamador, 1 se preparou um quadro, ou 2 se não tem processo PRONTO.
+int so_le_e_escalona(int *quadro_temp) {
+    if(processo_atual == -1) return -1;
+
+    salva_quadro(quadro_temp);
+    so_le();
+
+    so_escalona();
+
+    if(restaura_quadro(quadro_temp)) return 1;
+
+    return 2;
+}
+
+// escreve imediatamente ou registra a escrita pendente e bloqueia.
+// chamado depois de salvar o contexto, para preparar o retorno no quadro do processo.
+void so_escreve(int c) {
+    if(processo_atual == -1) return;
+
+    // consulta a disponibilidade uma vez, se pode escrever, o processo continua PRONTO
+    if(console_pode_escrever()) {
+        console_escreve(c);
+        processos[processo_atual].quadro[0] = 0; // sucesso da syscall: o rete vai restaurar esse valor em r0
+        return;
+    }
+
+    // não escreve agora. guarda o caractere para so_trata_pendencias realizar a operação depois
+    processos[processo_atual].char_pendente = c;
+    processos[processo_atual].motivo_bloqueio = ESPERA_ESCRITA;
+    processos[processo_atual].estado = BLOQUEADO; // o escalonador deixa de selecionar esse processo
+}
+
+// salva o contexto, trata a escrita e prepara quem vai executar.
+// retorna -1 se não tem chamador, 1 se preparou um quadro, ou 2 se não tem processo PRONTO.
+// esses retornos orientam a ponte em asm, o retorno de sucesso da syscall fica em quadro[0].
+int so_escreve_e_escalona(int c, int *quadro_temp) {
+    if(processo_atual == -1) return -1;
+
+    salva_quadro(quadro_temp); // guarda o contexto antes de so_escreve alterar o r0 salvo
+    so_escreve(c); // escreve e prepara retorno 0, ou registra a pendência e bloqueia
+    so_escalona(); // mantém o chamador se está PRONTO. se bloqueou, escolhe outro
+
+    // copia o quadro escolhido, mesmo se for do próprio chamador, agora com o retorno da escrita
+    if(restaura_quadro(quadro_temp)) return 1;
+
+    return 2; // sem processo PRONTO, a ponte vai verificar se deve ficar ociosa ou terminar
+}
+
+
+// completa leituras e escritas pendentes quando o console permite cada operação.
+// realiza a E/S e prepara o retorno da syscall antes de desbloquear o processo.
+void so_trata_pendencias() {
+    for(int i = 0; i < MAX_PROCESSOS; i++) {
+        // consulta a entrada para cada leitor, pois outro processo pode ter consumido o último caractere
+        if(processos[i].estado == BLOQUEADO && processos[i].motivo_bloqueio == ESPERA_LEITURA && console_tem_entrada()) {
+            processos[i].quadro[0] = console_le(); // o caractere será devolvido em r0 quando esse processo retomar
+            processos[i].motivo_bloqueio = SEM_BLOQUEIO;
+            processos[i].estado = PRONTO; // a leitura já terminou. o escalonador pode escolher esse processo
+        }
+        // só completa uma escrita bloqueada se o console estiver pronto para receber o caractere
+        if(processos[i].estado == BLOQUEADO && processos[i].motivo_bloqueio == ESPERA_ESCRITA && console_pode_escrever()) {
+            console_escreve(processos[i].char_pendente); // usa o caractere guardado quando a syscall bloqueou
+            processos[i].quadro[0] = 0; // prepara o retorno de sucesso em r0
+            processos[i].char_pendente = 0; // limpa a pendência que acabou de ser atendida
+            processos[i].motivo_bloqueio = SEM_BLOQUEIO;
+            processos[i].estado = PRONTO; // só pode retomar depois que a escrita foi realizada
+        }
+    }
+}
+
+// trata a chegada de entrada depois que a BIOS preencheu o buffer.
+// retorna 1 se preparou um quadro, ou 2 se não tem processo PRONTO.
+int so_console_e_escalona(int *quadro_temp) {
+    salva_quadro(quadro_temp); // guarda o interrompido. se a CPU estava ociosa, processo_atual é -1
+    so_trata_pendencias(); // completa a E/S pendente que for possível e coloca os processos atendidos em PRONTO
+    so_escalona(); // mantém o atual pronto ou escolhe um outro processo desbloqueado
+
+    if(restaura_quadro(quadro_temp)) return 1;
+
     return 2;
 }

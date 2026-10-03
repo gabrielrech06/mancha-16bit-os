@@ -30,6 +30,8 @@
 ;   bios_imprime_hex                (r0=valor)                       escreve 4 dígitos hexadecimais
 ;   bios_console_disponivel            ()                     r0 = diferente de 0 se há
 ;                                                                  caractere esperando no buffer
+;   bios_console_atualiza              ()                     move a entrada da porta para o buffer;
+;                                                                  usada também pelo handler do SO
 ;   bios_console_le                     ()                     r0 = próximo caractere (NÃO
 ;                                                                  verifica disponibilidade --
 ;                                                                  chame bios_console_disponivel antes)
@@ -210,6 +212,12 @@ _bios_tr_sem_escalonador:
 ; supor "1 interrupção = 1 caractere".
 
 _bios_trata_console:
+        call    bios_console_atualiza     ; coleta os caracteres usando a rotina compartilhada com o SO
+        rete                              ; handler padrão devolve a CPU ao contexto interrompido
+
+; rotina chamável: coleta a entrada sem decidir qual processo deve executar.
+; o SO pode substituir o ip do quadro 8, chamar esta rotina e tratar suas pendências.
+bios_console_atualiza:
         push    bp
         ld      bp, sp
 _bios_tc_laco:
@@ -239,7 +247,7 @@ _bios_tc_grava_cauda:
 _bios_tc_fim:
         ld      sp, bp
         pop     bp
-        rete
+        ret                               ; volta ao handler que chamou a coleta da entrada
 
 bios_console_disponivel:
         ld      r0, (_bios_console_buf_n)

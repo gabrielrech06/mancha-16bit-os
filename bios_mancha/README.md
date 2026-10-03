@@ -12,16 +12,22 @@ seukernel.asm + src/bios.asm --[montador]--> seukernel.mob --[simulador]--> exec
 
 ## Sumário
 
-1. [Uso](#uso)
-2. [O vetor de interrupções](#o-vetor-de-interrupções)
-3. [O quadro de 16 palavras](#o-quadro-de-16-palavras)
-4. [Interface da BIOS](#interface-da-bios)
-5. [pilha_sistema vs. pilha_nucleo](#pilha_sistema-vs-pilha_nucleo)
-6. [Chamadas de sistema](#chamadas-de-sistema)
-7. [Escalonador (multitarefa preemptiva)](#escalonador-multitarefa-preemptiva)
-8. [Escalonador implementado em C](#escalonador-implementado-em-c)
-9. [Exemplos](#exemplos)
-10. [Validação](#validação)
+- [Uma BIOS mínima para o Mancha completo](#uma-bios-mínima-para-o-mancha-completo)
+  - [Sumário](#sumário)
+  - [Uso](#uso)
+  - [Vetor de interrupções](#vetor-de-interrupções)
+  - [O quadro de 16 palavras](#o-quadro-de-16-palavras)
+  - [Interface da BIOS](#interface-da-bios)
+  - [pilha\_sistema vs. pilha\_nucleo](#pilha_sistema-vs-pilha_nucleo)
+  - [Chamadas de sistema](#chamadas-de-sistema)
+  - [Escalonador (multitarefa preemptiva)](#escalonador-multitarefa-preemptiva)
+  - [Escalonador implementado em C](#escalonador-implementado-em-c)
+    - [Duas convenções de chamada, uma ponte](#duas-convenções-de-chamada-uma-ponte)
+    - [Ponteiro de função](#ponteiro-de-função)
+    - [Arquivos](#arquivos)
+  - [Exemplos](#exemplos)
+  - [Validação](#validação)
+  - [Organização do código](#organização-do-código)
 
 ## Uso
 
@@ -113,6 +119,7 @@ sempre considerados "sujos" depois de um `call` (nenhum é preservado).
 | `bios_imprime_dec` | r0=valor com sinal | escreve um inteiro decimal |
 | `bios_imprime_hex` | r0=valor | escreve 4 dígitos hexadecimais |
 | `bios_console_disponivel` | -- | r0 = diferente de 0 se há caractere esperando |
+| `bios_console_atualiza` | -- | coleta a entrada da porta no buffer. retorna com `ret`, permitindo ao SO tratar suas pendências |
 | `bios_console_le` | -- | r0 = próximo caractere (não verifica disponibilidade) |
 | `bios_disco_le_setor` | r0=face,r1=trilha,r2=setor,r3=endereço destino | lê 1 setor (512 bytes) do disco 0, bloqueante |
 | `bios_disco_escreve_setor` | r0=face,r1=trilha,r2=setor,r3=endereço fonte | escreve 1 setor no disco 0, bloqueante |

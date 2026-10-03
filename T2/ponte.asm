@@ -1,9 +1,26 @@
+        .equ    SO_LE = 0                 ; número escolhido para a chamada de leitura
+        .equ    SO_ESCREVE = 1            ; número escolhido para a chamada de escrita
         .equ    SO_CRIA_PROC = 2          ; número escolhido para a chamada de criação (é o índice na tabela da BIOS)
         .equ    SO_MATA_PROC = 3          ; número escolhido para a chamada de morte
+        .equ    SO_ESPERA_PROC = 4        ; número escolhido para a chamada de espera
 
 ; a BIOS chama _kernel_inicio em modo supervisor, usando pilha_nucleo.
-; aqui registramos as syscalls de criação/morte e montamos o quadro inicial do init.
+; aqui registramos as syscalls, ligamos o console e montamos o quadro inicial do init.
 _kernel_inicio:
+        ; tabela_syscalls[0] recebe o handler da chamada de leitura.
+        ld      r0, SO_LE                 ; r0 = índice 0 da chamada de leitura
+        add     r0, r0                    ; converte o índice em deslocamento em bytes
+        add     r0, tabela_syscalls       ; r0 = endereço de tabela_syscalls[0]
+        ld      r1, trata_le              ; r1 = endereço do handler de leitura
+        st      r1, (r0)                  ; registra SO_LE na tabela da BIOS
+
+        ; tabela_syscalls[1] recebe o handler da chamada de escrita.
+        ld      r0, SO_ESCREVE            ; r0 = índice 1 da chamada de escrita
+        add     r0, r0                    ; converte o índice em deslocamento em bytes
+        add     r0, tabela_syscalls       ; r0 = endereço de tabela_syscalls[1]
+        ld      r1, trata_escreve         ; r1 = endereço do handler de escrita
+        st      r1, (r0)                  ; registra SO_ESCREVE na tabela da BIOS
+
         ; tabela_syscalls[2] recebe o endereço do handler da chamada de criação, cada entrada ocupa uma palavra (2 bytes).
         ld      r0, SO_CRIA_PROC          ; r0 = índice 2 da chamada que vamos registrar
         add     r0, r0                    ; r0 = deslocamento em bytes: índice * 2
@@ -17,6 +34,19 @@ _kernel_inicio:
         add     r0, tabela_syscalls       ; r0 = endereço de tabela_syscalls[3]
         ld      r1, trata_mata_processo   ; r1 = endereço do handler de morte
         st      r1, (r0)                  ; grava esse endereço na entrada 3 da tabela
+
+        ; tabela_syscalls[4] recebe o handler da chamada de espera.
+        ld      r0, SO_ESPERA_PROC        ; r0 = índice 4 da chamada de espera
+        add     r0, r0                    ; converte o índice em deslocamento em bytes
+        add     r0, tabela_syscalls       ; r0 = endereço de tabela_syscalls[4]
+        ld      r1, trata_espera_processo ; r1 = endereço do handler de espera
+        st      r1, (r0)                  ; registra o handler na entrada 4 da tabela
+
+        ; quadro 8 do console: cada entrada do vetor ocupa 8 bytes, logo ip fica em 8*8 = 0x40.
+        ld      r0, trata_console         ; r0 = endereço do handler da console do T2
+        st      r0, (0x40)                ; substitui só o ip do quadro 8, mantém sp, cs e ds da BIOS
+        ld      r0, 1                     ; bit 0 do controlador habilita a interrupção 8 da console
+        outb    r0, (0x30)                ; permite que a console sinalize a chegada de entrada
 
         ; o C recebe o endereço do quadro temporário para copiar nele o contexto inicial do init.
         ld      r0, pilha_sistema         ; r0 = 0xF000, topo fixo da pilha usada nas interrupções
@@ -76,15 +106,145 @@ trata_mata_processo:
         add     sp, 4                     ; retira os dois argumentos e volta ao sp de entrada
 
         cmp     r0, 1                     ; retorno 1: o processo atual morreu e outro foi escolhido
-        jmpc    eq, mata_troca            ; vai ao rete direto para preservar r0 do novo processo
+        jmpc    eq, retoma_processo       ; vai ao rete direto para preservar r0 do novo processo
         cmp     r0, 2                     ; retorno 2: nenhum processo ficou pronto
-        jmpc    eq, mata_sem_pronto       ; nesse caso, na parte I, encerra a simulação
+        jmpc    eq, sem_pronto            ; verifica se há processos vivos antes de decidir parar
         ret                               ; retorno 0/-1: BIOS grava r0 no quadro do chamador e faz rete
 
-mata_troca:
+; int espera_processo(int pid): função chamada pelo C de usuário.
+; se a espera for válida, o retorno do trap fica suspenso até a morte do PID alvo.
+_f_espera_processo:
+        push    bp                        ; guarda o bp do chamador
+        ld      bp, sp                    ; fixa bp para acessar o argumento do C
+        ld      r1, (bp+4)                ; r1 = PID cuja morte o chamador quer esperar
+        ld      r0, SO_ESPERA_PROC        ; r0 = número 4 da syscall de espera
+        trap    7                         ; entra na BIOS, que chama o handler registrado
+        ld      sp, bp                    ; executa quando o chamador retoma ou recebe erro imediato
+        pop     bp                        ; restaura o bp original do chamador
+        ret                               ; devolve 0 (alvo morreu) ou -1 (espera inválida) ao C
+
+; a BIOS chama esse handler com PID em r1 e o retorno do call no topo da pilha.
+; o C salva o quadro do chamador antes de bloqueá-lo e prepara o quadro do próximo.
+trata_espera_processo:
+        ld      r2, sp                    ; r2 = endereço do retorno do call da BIOS
+        add     r2, 2                     ; r2 = início do quadro temporário, logo acima do retorno
+        push    r2                        ; segundo argumento do C: quadro_temp
+        push    r1                        ; primeiro argumento do C: PID esperado
+        call    _f_so_espera_e_escalona   ; valida a espera, bloqueia o chamador e escolhe outro
+        add     sp, 4                     ; retira os dois argumentos, preservando o resultado em r0
+        cmp     r0, 1                     ; retorno 1: há um quadro pronto para restaurar
+        jmpc    eq, retoma_processo       ; restaura o escolhido sem a BIOS sobrescrever seu r0
+        cmp     r0, 2                     ; retorno 2: não existe processo PRONTO
+        jmpc    eq, sem_pronto            ; entra no caminho de espera ociosa
+        ret                               ; retorno -1: BIOS devolve o erro ao mesmo chamador
+
+; int le_caractere(): syscall de leitura usada pelo processo de usuário.
+_f_le_caractere:
+        push    bp                        ; guarda o bp do chamador
+        ld      bp, sp                    ; fixa a pilha da função durante a syscall
+        ld      r0, SO_LE                 ; r0 = número 0 da chamada de leitura
+        trap    7                         ; entra no SO; sem entrada, o retorno fica suspenso
+        ld      sp, bp                    ; executa quando a leitura terminou ou a chamada retornou erro
+        pop     bp                        ; restaura o bp original do processo
+        ret                               ; devolve ao C o caractere que o SO colocou no r0 salvo
+
+; a BIOS chegou por call, então o quadro está 2 bytes acima do sp de entrada.
+trata_le:
+        ld      r1, sp                    ; r1 = endereço do retorno do call da BIOS
+        add     r1, 2                     ; r1 = início do quadro temporário
+        push    r1                        ; passa quadro_temp como único argumento ao C
+        call    _f_so_le_e_escalona       ; salva o contexto, lê ou bloqueia, e escolhe quem executa
+        add     sp, 2                     ; retira o argumento do C, mantendo o código de controle em r0
+        cmp     r0, 1                     ; retorno 1: o quadro do atual ou de outro já está preparado
+        jmpc    eq, retoma_processo       ; restaura o quadro diretamente, preservando o caractere em r0
+        cmp     r0, 2                     ; retorno 2: todos os processos vivos estão bloqueados
+        jmpc    eq, sem_pronto            ; entra no estado ocioso até algum evento desbloquear um processo
+        ret                               ; retorno -1: a BIOS devolve o erro ao chamador
+
+; int escreve_caractere(int c): syscall de escrita usada pelo processo de usuário.
+; traduz o argumento da pilha do C para r1, como nas chamadas de criação e morte.
+_f_escreve_caractere:
+        push    bp                        ; guarda o bp do chamador
+        ld      bp, sp                    ; fixa bp para acessar o argumento empilhado pelo C
+        ld      r1, (bp+4)                ; r1 = caractere que o processo quer escrever
+        ld      r0, SO_ESCREVE            ; r0 = número 1 da chamada de escrita
+        trap    7                         ; entra no SO. se a saída não estiver pronta, o chamador bloqueia
+        ld      sp, bp                    ; executa quando a escrita terminou ou a chamada retornou erro
+        pop     bp                        ; restaura o bp original do processo
+        ret                               ; devolve 0 (sucesso) ou -1 (erro) ao C em r0
+
+; a BIOS chama por call, quadro_temp começa em sp+2 e o caractere está em r1.
+trata_escreve:
+        ld      r2, sp                    ; r2 = endereço do retorno do call da BIOS
+        add     r2, 2                     ; r2 = início do quadro temporário do chamador
+        push    r2                        ; segundo argumento do C: quadro_temp
+        push    r1                        ; primeiro argumento do C: caractere a escrever
+        call    _f_so_escreve_e_escalona  ; salva o contexto, escreve ou bloqueia, e prepara quem executa
+        add     sp, 4                     ; retira os dois argumentos, preservando o código de controle em r0
+        cmp     r0, 1                     ; retorno 1: há um quadro preparado, inclusive se for do mesmo processo
+        jmpc    eq, retoma_processo       ; restaura o quadro com o retorno 0 da escrita, sem a BIOS sobrescrevê-lo
+        cmp     r0, 2                     ; retorno 2: nenhum processo ficou PRONTO
+        jmpc    eq, sem_pronto            ; entra no estado ocioso enquanto houver processos bloqueados
+        ret                               ; retorno -1: BIOS devolve o erro ao chamador
+
+; interrupção 8: entra diretamente pelo vetor, com sp já no início do quadro.
+; a coleta na BIOS retorna por ret, permitindo ao kernel completar a E/S pendente.
+trata_console:
+        call    bios_console_atualiza     ; transfere os caracteres da porta para o buffer da BIOS
+        ld      r0, sp                    ; r0 = início do quadro interrompido, após a coleta retornar
+        push    r0                        ; passa quadro_temp ao tratamento da console em C
+        call    _f_so_console_e_escalona  ; salva o interrompido, trata pendências de E/S e prepara um quadro
+        add     sp, 2                     ; retira o argumento, preservando o resultado em r0
+        cmp     r0, 1                     ; verifica se há processo pronto para retomar
+        jmpc    eq, retoma_processo       ; restaura o escolhido. pode ser um leitor que acordou do ocioso
+        jmp     sem_pronto                ; sem processo pronto, volta ao estado ocioso
+
+; caminho comum quando um handler já preparou o quadro do processo escolhido.
+retoma_processo:
         ld      sp, pilha_sistema         ; sp = topo fixo da pilha de interrupção
         add     sp, -32                   ; sp = quadro do processo escolhido pelo escalonador
         rete                              ; restaura esse processo sem voltar ao despachante da BIOS
 
-mata_sem_pronto:
-        halt                              ; não tem processo pronto, na parte I termina a execução
+; sem processo PRONTO, o quadro temporário já não deve ser restaurado ao chamador.
+; abandona a pilha do handler e usa a pilha do núcleo para a execução ociosa.
+sem_pronto:
+        ld      sp, pilha_nucleo          ; descarta a cadeia de chamadas da syscall que bloqueou/terminou
+        call    _f_so_tem_processos_vivos ; r0 = 1 se há processos vivos, mesmo que bloqueados
+        cmp     r0, 0                     ; verifica se a tabela ficou sem processos vivos
+        jmpc    eq, fim_processos         ; todos morreram: pode encerrar a simulação
+        ei                                ; mantém a CPU capaz de atender interrupções externas
+so_ocioso:
+        jmp     so_ocioso                 ; aguarda eventos; a interrupção da console pode retomar um leitor
+fim_processos:
+        halt                              ; termina somente quando não há processos vivos
+
+; acesso ao console usado pelo C do kernel, em modo supervisor.
+; a leitura usa o buffer preenchido pela interrupção 8 da BIOS.
+; essas funções são chamadas dentro do SO, as syscalls do usuário usarão trap 7.
+
+; int console_tem_entrada(): consulta o buffer, sem consumir caracteres.
+_f_console_tem_entrada:
+        call    bios_console_disponivel   ; BIOS devolve em r0 a quantidade de caracteres no buffer
+        ret                               ; retorna essa quantidade ao C do kernel
+
+; int console_le(): retira exatamente um caractere do buffer da BIOS.
+; o C precisa verificar console_tem_entrada antes de chamar esta função.
+_f_console_le:
+        call    bios_console_le           ; BIOS retira um caractere e devolve seu código em r0
+        ret                               ; devolve ao C um valor de 0 a 255
+
+; int console_pode_escrever(): consulta o bit de saída pronta na porta de estado.
+_f_console_pode_escrever:
+        inb     r0, (2)                   ; lê o estado do console na porta 0x0002
+        and     r0, 1                     ; mantém só o bit 0, que indica saída pronta
+        ret                               ; devolve 0 ou 1 ao C. (no simulador a saída sempre ta pronta)
+
+; void console_escreve(int c): traduz o argumento do C para a convenção da BIOS.
+_f_console_escreve:
+        push    bp                        ; preserva o bp do chamador
+        ld      bp, sp                    ; fixa bp para acessar o argumento empilhado pelo C
+        ld      r0, (bp+4)                ; r0 = caractere que o kernel quer escrever
+        call    bios_putc                 ; BIOS escreve o byte menos significativo na porta de dados
+        ld      sp, bp                    ; volta ao topo da pilha desta função
+        pop     bp                        ; restaura o bp original do chamador
+        ret                               ; retorna ao C do kernel depois da escrita
