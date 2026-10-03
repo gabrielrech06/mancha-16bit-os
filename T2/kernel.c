@@ -10,6 +10,12 @@
 #define ESPERA_ESCRITA 6
 #define ESPERA_PROCESSO 7
 
+#define QUANTUM 4   // quantidade de interrupções do relógio por fatia de execução na CPU
+#define ESCALA_PRIORIDADE 1000 // como não tem float, 1000 aqui representa 1.0. logo, 500 representa 0.5
+#define ESCALONADOR_ROUND_ROBIN 0
+#define ESCALONADOR_PRIORIDADE 1
+#define ESCALONADOR ESCALONADOR_PRIORIDADE // política do escalonador usada na compilação, mudar aqui para testar nas demos
+
 
 // struct de um processo
 struct Processo {
@@ -17,6 +23,7 @@ struct Processo {
     int estado;             // estado atual da entrada na tabela (DISPONIVEL, PRONTO, BLOQUEADO ou EXECUTANDO)
     int quadro[16];         // guarda as palavras que `rete` restaura (r0-ip, depois sr-dl. o sp fica em quadro[6], ip quadro[7])
     int pilha[TAM_PILHA];   // pilha de execução do processo
+    int prioridade;         // valor na escala de 1000. quanto menor, maior a prioridade para executar
     int motivo_bloqueio;    // motivo do bloqueio, logo, o que o processo precisa para voltar a PRONTO
     int pid_esperando;      // PID do processo que está se esperando a morte
     int char_pendente;      // caractere pendente para escrita
@@ -26,44 +33,20 @@ int processo_atual = -1; // guardaum  índice da tabela, uso do -1 para indicar 
 int fila_prontos[MAX_PROCESSOS]; // índices dos processos prontos, na ordem de execução
 int quantidade_prontos = 0; // quantidade de posições ocupadas na fila de prontos
 int proximo_pid = 1;    // contador para ter identificadores únicos
-int pid_filho; // PID compartilhado entre init e filho para demonstração
+int quantum_restante = 0; // interrupções restantes da fatia do processo atual
 
 
 struct Processo processos[MAX_PROCESSOS]; // o vetor/tabela de processos
 
 int so_cria_processo(int end_inicio);
 int so_escalona();
-int cria_processo(int end_inicio);  // função implementada em ponte.asm, já q o mcc não oferece trap em C e uma chamada C passa o argumento na pilha (a syscall espera em r0 e r1)
-int mata_processo(int pid); // função implementada em ponte.asm
-int espera_processo(int pid); // função implementada em ponte.asm
-int le_caractere(); // syscall de leitura implementada em ponte.asm
-int escreve_caractere(int c); // syscall de escrita implementada em ponte.asm
+void init(); // primeiro processo, definido em programas.c. o kernel precisa do endereço dele para criar.
 
 // acesso ao console para o C do kernel, executado em modo supervisor!
 int console_tem_entrada(); // quantidade de caracteres disponíveis no buffer da BIOS
 int console_le(); // retira um caractere, deve ser chamado só quando tem entrada
 int console_pode_escrever(); // diferente de 0 se o console aceita um caractere de saída
 void console_escreve(int c); // escreve um caractere no console
-
-// demonstração: o filho morre, o init volta da espera, lê e escreve um caractere e termina.
-// segundo processo criado pelo `init`
-void filho() {
-    mata_processo(pid_filho); // filho se mata e desbloqueia o init que esperava por ele
-
-    for(;;) {}
-}
-
-// o primeiro processo do SO!
-void init() {
-    pid_filho = cria_processo((int)filho);
-    espera_processo(pid_filho); // bloqueia o init e só retorna depois da morte do filho
-    int caractere_lido = le_caractere(); // sem entrada, init bloqueia. ao receber um caractere, retoma
-    escreve_caractere(caractere_lido); // escreve no console o caractere que acabou de ler
-    mata_processo(1);  // init retomou a execução e se mata, agora sem processos vivos, CPU deve parar
-
-    for(;;) {}
-}
-
 
 // copia 16 palavras de um quadro `src` para outro quadro `dest`
 void copia_um_quadro(int *src, int*dest) {
@@ -95,12 +78,27 @@ void so_fila_remove(int indice) {
     }
 }
 
+// atualiza a prioridade conforme a fração do quantum usada pelo processo.
+// é chamado quando ele perde a CPU por bloqueio ou término da fatia.
+void so_atualiza_prioridade(int indice) {
+    int usado = QUANTUM - quantum_restante;
+    int fracao_usada = usado * ESCALA_PRIORIDADE / QUANTUM;
+
+    processos[indice].prioridade = (processos[indice].prioridade + fracao_usada) / 2;
+}
+
 // altera o estado e mantém a fila de prontos consistente.
 // depois, também vai contabilizar os tempos e as entradas nos estados.
 void so_muda_estado(int indice, int novo_estado) {
     int estado_anterior = processos[indice].estado;
 
     if(estado_anterior == novo_estado) return;  // repetir o mesmo estado não representa uma nova transição
+
+    // perdeu a CPU porque bloqueou ou porque foi preemptado.
+    // calcula antes de o escalonador renovar quantum_restante para outro processo.
+    if(estado_anterior == EXECUTANDO && (novo_estado == BLOQUEADO || novo_estado == PRONTO)) {
+        so_atualiza_prioridade(indice);
+    }
 
     // deixou de estar PRONTO, então sai da fila
     if(estado_anterior == PRONTO) {
@@ -126,6 +124,7 @@ void init_processos(int *quadro_boot) {
 
     processo_atual = -1;
     proximo_pid = 1;
+    quantum_restante = 0;
 
     so_cria_processo((int)init); // criação do init coloca ele na primeira posição da tabela, indice 0
     so_escalona();  // seleciona o init e retira da fila de prontos
@@ -158,19 +157,37 @@ int restaura_quadro(int *quadro_temp) {
     return 1;
 }
 
-// mantém o atual enquanto ele estiver executando, quando precisa selecionar outro, escolhe o primeiro da fila de prontos.
+// escolhe um índice da tabela entre os processos da fila.
+// no round-robin, escolhe o primeiro PRONTO. por prioridade, escolhe o menor valor (se empatar, mantém a ordem da fila).
+// retorna -1 se a fila estiver vazia.
+int so_escolhe_pronto() {
+    if(quantidade_prontos == 0) return -1;
+
+    int escolhido = fila_prontos[0];
+    if(ESCALONADOR == ESCALONADOR_PRIORIDADE) {
+        for(int i = 1; i < quantidade_prontos; i++) {
+            int candidato = fila_prontos[i];
+            // usei o menor estrito porque assim preserva o desempate pela ordem na fila.
+            if(processos[candidato].prioridade < processos[escolhido].prioridade) {
+                escolhido = candidato;
+            }
+        }
+    }
+
+    return escolhido;
+}
+
+// mantém o atual enquanto estiver EXECUTANDO. quando precisa selecionar outro, usa a política configurada nas constantes.
 // retorna o índice do processo mantido/escolhido, ou -1 se não ter nenhum processo para executar.
 int so_escalona() {
     if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO) return processo_atual;
 
-    if(quantidade_prontos == 0) {
-        processo_atual = -1;
-        return -1;
-    }
+    processo_atual = so_escolhe_pronto();
+    if(processo_atual == -1) return -1;
 
-    processo_atual = fila_prontos[0];
-    // mudar para EXECUTANDO também tira o processo escolhido da fila de prontos
+    // a mudança do estado tira o escolhido da fila de prontos, mesmo quando ele não estava na primeira posição
     so_muda_estado(processo_atual, EXECUTANDO);
+    quantum_restante = QUANTUM;
 
     return processo_atual;
 }
@@ -212,6 +229,7 @@ int so_cria_processo(int end_inicio) {
     processos[pos_disp].quadro[8] = 0;      // `sr`, o zero é modo usuário (S=0)
     // o restante do quadro começa zerado mesmo
 
+    processos[pos_disp].prioridade = ESCALA_PRIORIDADE / 2;
     so_muda_estado(pos_disp, PRONTO);
     processos[pos_disp].motivo_bloqueio = SEM_BLOQUEIO;
     processos[pos_disp].pid_esperando = 0;
@@ -405,4 +423,29 @@ int so_console_e_escalona(int *quadro_temp) {
     if(restaura_quadro(quadro_temp)) return 1;
 
     return 2;
+}
+
+// atende uma interrupção do relógio e desconta uma unidade do quantum.
+// quando a fatia acaba, devolve o atual ao final da fila de prontos.
+// retorna 1 se preparou um quadro para executar, ou 2 se não tem processo PRONTO.
+int so_relogio_e_escalona(int *quadro_temp) {
+    salva_quadro(quadro_temp); // preserva o contexto, se tava ocioso, não copia
+
+    // só desconta quantum quando existe um processo executando
+    if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO) quantum_restante--;
+
+    // verifica periodicamente se alguma operação pendente pode ser completada
+    so_trata_pendencias();
+
+    // o atual esgotou sua fatia. mudar para PRONTO coloca ele no final da fila de prontos
+    if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO && quantum_restante == 0) {
+        so_muda_estado(processo_atual, PRONTO);
+    }
+
+    // mantém o atual se ainda tem quantum, ou escolhe o primeiro pronto
+    so_escalona();
+
+    if(restaura_quadro(quadro_temp)) return 1;
+
+    return 2; // a ponte deve entrar no caminho ocioso ou encerrar
 }

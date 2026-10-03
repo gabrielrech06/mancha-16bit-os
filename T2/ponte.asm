@@ -3,9 +3,10 @@
         .equ    SO_CRIA_PROC = 2          ; número escolhido para a chamada de criação (é o índice na tabela da BIOS)
         .equ    SO_MATA_PROC = 3          ; número escolhido para a chamada de morte
         .equ    SO_ESPERA_PROC = 4        ; número escolhido para a chamada de espera
+        .equ    INTERVALO_RELOGIO = 10000 ; instruções entre interrupções. o quantum em C conta essas interrupções
 
 ; a BIOS chama _kernel_inicio em modo supervisor, usando pilha_nucleo.
-; aqui registramos as syscalls, ligamos o console e montamos o quadro inicial do init.
+; aqui registramos as syscalls e os handlers, montamos o quadro do init e ligamos console e relógio.
 _kernel_inicio:
         ; tabela_syscalls[0] recebe o handler da chamada de leitura.
         ld      r0, SO_LE                 ; r0 = índice 0 da chamada de leitura
@@ -45,8 +46,11 @@ _kernel_inicio:
         ; quadro 8 do console: cada entrada do vetor ocupa 8 bytes, logo ip fica em 8*8 = 0x40.
         ld      r0, trata_console         ; r0 = endereço do handler da console do T2
         st      r0, (0x40)                ; substitui só o ip do quadro 8, mantém sp, cs e ds da BIOS
-        ld      r0, 1                     ; bit 0 do controlador habilita a interrupção 8 da console
-        outb    r0, (0x30)                ; permite que a console sinalize a chegada de entrada
+
+        ; a BIOS já atende a interrupção 10 e incrementa contador_tiques.
+        ; depois ela salta para este gancho, com sp apontando para o quadro interrompido.
+        ld      r0, trata_relogio         ; r0 = endereço da ponte que chama o tratamento do relógio em C
+        st      r0, (retomada_escalonador) ; instala o gancho usado pelo handler de relógio da BIOS
 
         ; o C recebe o endereço do quadro temporário para copiar nele o contexto inicial do init.
         ld      r0, pilha_sistema         ; r0 = 0xF000, topo fixo da pilha usada nas interrupções
@@ -54,6 +58,19 @@ _kernel_inicio:
         push    r0                        ; passa esse endereço como primeiro argumento do C
         call    _f_init_processos         ; C cria o init na tabela e copia seu quadro para 0xEFE0
         add     sp, 2                     ; retira o argumento de 2 bytes da pilha do núcleo
+
+        ; começa a contar depois da inicialização dos processos.
+        ; o relógio também conta instruções do SO: o intervalo deve permitir concluir os handlers.
+        ld      r0, 0                     ; r0 = zero para reiniciar o contador do dispositivo
+        outb    r0, (0x20)                ; zera o byte alto do contador do relógio
+        outb    r0, (0x21)                ; zera o byte baixo do contador do relógio
+        ld      r0, INTERVALO_RELOGIO      ; r0 = período do relógio, medido em instruções
+        ld      r1, r0                    ; copia o período para separar seus dois bytes
+        shr     r1, 8                     ; r1 = byte alto do período
+        outb    r1, (0x22)                ; escreve o byte alto do limite do relógio
+        outb    r0, (0x23)                ; escreve o byte baixo do limite; cada estouro gera a interrupção 10
+        ld      r0, 5                     ; máscara 00000101: console no bit 0 e relógio no bit 2
+        outb    r0, (0x30)                ; habilita as duas fontes, rete restaura o init com interrupções permitidas
 
         ; rete lê a partir do sp real, então ele deve apontar para o quadro recém-preparado.
         ld      sp, pilha_sistema         ; sp = 0xF000, ainda antes das 16 palavras
@@ -199,6 +216,17 @@ trata_console:
         jmpc    eq, retoma_processo       ; restaura o escolhido. pode ser um leitor que acordou do ocioso
         jmp     sem_pronto                ; sem processo pronto, volta ao estado ocioso
 
+; interrupção 10: a BIOS chega aqui por jmp, depois de incrementar contador_tiques.
+; como não existe retorno de call no topo, sp já aponta para o início do quadro temporário.
+trata_relogio:
+        ld      r0, sp                    ; r0 = endereço do quadro do processo interrompido ou da execução ociosa
+        push    r0                        ; passa quadro_temp como único argumento da função C
+        call    _f_so_relogio_e_escalona   ; salva o contexto, desconta quantum, trata pendências e prepara quem executa
+        add     sp, 2                     ; retira o argumento da pilha e mantém o resultado em r0
+        cmp     r0, 1                     ; retorno 1: existe um quadro preparado para retomar
+        jmpc    eq, retoma_processo       ; restaura o processo escolhido, que pode ser o próprio interrompido
+        jmp     sem_pronto                ; retorno 2: verifica se deve ficar ocioso ou encerrar
+
 ; caminho comum quando um handler já preparou o quadro do processo escolhido.
 retoma_processo:
         ld      sp, pilha_sistema         ; sp = topo fixo da pilha de interrupção
@@ -214,7 +242,7 @@ sem_pronto:
         jmpc    eq, fim_processos         ; todos morreram: pode encerrar a simulação
         ei                                ; mantém a CPU capaz de atender interrupções externas
 so_ocioso:
-        jmp     so_ocioso                 ; aguarda eventos; a interrupção da console pode retomar um leitor
+        jmp     so_ocioso                 ; aguarda interrupções de console ou relógio, que podem desbloquear processos
 fim_processos:
         halt                              ; termina somente quando não há processos vivos
 

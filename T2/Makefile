@@ -2,6 +2,8 @@ MCC = ../compilador_c/bin/mcc
 MONTADOR = ../simulador_completo/bin/montador
 BIOS = ../bios_mancha/src/bios.asm
 SIMULADOR = ../simulador_completo/bin/simulador
+FONTES = kernel.c programas.c
+ASSEMBLY = $(FONTES:.c=.asm)
 
 all: t2.mob
 
@@ -11,17 +13,17 @@ $(MCC):
 $(MONTADOR):
 	$(MAKE) -C ../simulador_completo montador
 
-kernel.asm: kernel.c $(MCC)
-	$(MCC) kernel.c -o kernel.asm
+%.asm: %.c syscalls.h $(MCC)
+	$(MCC) $< -o $@
 
-t2.mob: $(BIOS) ponte.asm kernel.asm $(MONTADOR)
-	$(MONTADOR) $(BIOS) ponte.asm kernel.asm -o t2.mob
+t2.mob: $(BIOS) ponte.asm $(ASSEMBLY) $(MONTADOR)
+	$(MONTADOR) $(BIOS) ponte.asm $(ASSEMBLY) -o t2.mob
 
 executar: t2.mob
 	$(MAKE) -C ../simulador_completo simulador
 	$(SIMULADOR) t2.mob
 
 clean:
-	rm -f kernel.asm t2.mob multitarefa_c.mob
+	rm -f $(ASSEMBLY) t2.mob
 
 .PHONY: all executar clean
