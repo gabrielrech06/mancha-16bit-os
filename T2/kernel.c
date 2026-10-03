@@ -4,16 +4,17 @@
 #define DISPONIVEL 0
 #define PRONTO 1
 #define BLOQUEADO 2
-#define SEM_BLOQUEIO 3
-#define ESPERA_LEITURA 4
-#define ESPERA_ESCRITA 5
-#define ESPERA_PROCESSO 6
+#define EXECUTANDO 3
+#define SEM_BLOQUEIO 4
+#define ESPERA_LEITURA 5
+#define ESPERA_ESCRITA 6
+#define ESPERA_PROCESSO 7
 
 
 // struct de um processo
 struct Processo {
     int pid;                // identificador do processo
-    int estado;             // estado atual da entrada na tabela (DISPONIVEL, PRONTO ou BLOQUEADO)
+    int estado;             // estado atual da entrada na tabela (DISPONIVEL, PRONTO, BLOQUEADO ou EXECUTANDO)
     int quadro[16];         // guarda as palavras que `rete` restaura (r0-ip, depois sr-dl. o sp fica em quadro[6], ip quadro[7])
     int pilha[TAM_PILHA];   // pilha de execução do processo
     int motivo_bloqueio;    // motivo do bloqueio, logo, o que o processo precisa para voltar a PRONTO
@@ -22,6 +23,8 @@ struct Processo {
 };
 
 int processo_atual = -1; // guardaum  índice da tabela, uso do -1 para indicar que nenhum processo está em execução
+int fila_prontos[MAX_PROCESSOS]; // índices dos processos prontos, na ordem de execução
+int quantidade_prontos = 0; // quantidade de posições ocupadas na fila de prontos
 int proximo_pid = 1;    // contador para ter identificadores únicos
 int pid_filho; // PID compartilhado entre init e filho para demonstração
 
@@ -29,6 +32,7 @@ int pid_filho; // PID compartilhado entre init e filho para demonstração
 struct Processo processos[MAX_PROCESSOS]; // o vetor/tabela de processos
 
 int so_cria_processo(int end_inicio);
+int so_escalona();
 int cria_processo(int end_inicio);  // função implementada em ponte.asm, já q o mcc não oferece trap em C e uma chamada C passa o argumento na pilha (a syscall espera em r0 e r1)
 int mata_processo(int pid); // função implementada em ponte.asm
 int espera_processo(int pid); // função implementada em ponte.asm
@@ -68,22 +72,65 @@ void copia_um_quadro(int *src, int*dest) {
     }
 }
 
+// coloca o índice de um processo no final da fila.
+// cada processo PRONTO deve aparecer uma única vez na fila.
+void so_fila_insere(int indice) {
+    fila_prontos[quantidade_prontos] = indice;
+    quantidade_prontos++;
+}
 
-// inicialização da tabela de processos, colocando o `init` como primeira entrada e copiando o quadro para CPU começar a executar
+// remove um índice da fila, mantendo a ordem dos demais.
+// também serve para tirar um processo PRONTO que foi morto.
+void so_fila_remove(int indice) {
+    for(int i = 0; i < quantidade_prontos; i++) {
+        if(fila_prontos[i] == indice) {
+            // desloca os seguintes para preencher a posição que foi removida
+            for(int j = i; j < quantidade_prontos - 1; j++) {
+                fila_prontos[j] = fila_prontos[j + 1];
+            }
+
+            quantidade_prontos--;
+            return;
+        }
+    }
+}
+
+// altera o estado e mantém a fila de prontos consistente.
+// depois, também vai contabilizar os tempos e as entradas nos estados.
+void so_muda_estado(int indice, int novo_estado) {
+    int estado_anterior = processos[indice].estado;
+
+    if(estado_anterior == novo_estado) return;  // repetir o mesmo estado não representa uma nova transição
+
+    // deixou de estar PRONTO, então sai da fila
+    if(estado_anterior == PRONTO) {
+        so_fila_remove(indice);
+    }
+
+    processos[indice].estado = novo_estado;
+
+    // ficou PRONTO, então entra no final da fila
+    if(novo_estado == PRONTO) {
+        so_fila_insere(indice);
+    }
+}
+
+// inicializa a tabela de processos e a fila de prontos, colocando o `init` como primeira entrada e prepara seu contexto para CPU começar a executar.
 void init_processos(int *quadro_boot) {
+    quantidade_prontos = 0;
+
     // inicializar a tabela com todas as entradas como DISPONIVEL
     for(int i = 0; i < MAX_PROCESSOS; i++) {
-        processos[i].estado = DISPONIVEL;
+        so_muda_estado(i, DISPONIVEL);
     }
 
     processo_atual = -1;
     proximo_pid = 1;
 
-    so_cria_processo((int)init);    // primeira posicao com o processo `init`, índice 0
-    processo_atual = 0;
+    so_cria_processo((int)init); // criação do init coloca ele na primeira posição da tabela, indice 0
+    so_escalona();  // seleciona o init e retira da fila de prontos
 
-    // copia as 16 palavras do quadro do init em `quadro_boot`, onde a CPU começa a executar
-    copia_um_quadro(processos[0].quadro, quadro_boot);
+    copia_um_quadro(processos[processo_atual].quadro, quadro_boot);
 }
 
 
@@ -111,26 +158,24 @@ int restaura_quadro(int *quadro_temp) {
     return 1;
 }
 
-
-// escalonador simples, seleciona o processo atual se ele estiver pronto, senão seleciona o primeiro pronto que achar na tabela de processos
+// mantém o atual enquanto ele estiver executando, quando precisa selecionar outro, escolhe o primeiro da fila de prontos.
+// retorna o índice do processo mantido/escolhido, ou -1 se não ter nenhum processo para executar.
 int so_escalona() {
-    // se tem processo em execução e ele está pronto, ele mesmo vai ser o selecionado
-    if(processo_atual != -1 && processos[processo_atual].estado == PRONTO) return processo_atual;
+    if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO) return processo_atual;
 
-    // senão, procura na tabela o primeiro registro pronto que achar e seleciona ele
-    for(int i = 0; i < MAX_PROCESSOS; i++) {
-        if(processos[i].estado == PRONTO) {
-            processo_atual = i;
-            return i;
-        }
+    if(quantidade_prontos == 0) {
+        processo_atual = -1;
+        return -1;
     }
 
-    // se não tem processo para ser executado na tabela, atualiza `processo_atual` para -1
-    processo_atual = -1;
-    return -1;
+    processo_atual = fila_prontos[0];
+    // mudar para EXECUTANDO também tira o processo escolhido da fila de prontos
+    so_muda_estado(processo_atual, EXECUTANDO);
+
+    return processo_atual;
 }
 
-// retorna se ainda tem processos vivos (PRONTOS ou BLOQUEADOS).
+// retorna se ainda tem processos vivos (PRONTO, BLOQUEADO ou EXECUTANDO).
 // a ponte usa isso quando não tem processo PRONTO: só termina se todos morreram.
 int so_tem_processos_vivos() {
     for(int i = 0; i < MAX_PROCESSOS; i++) {
@@ -167,14 +212,14 @@ int so_cria_processo(int end_inicio) {
     processos[pos_disp].quadro[8] = 0;      // `sr`, o zero é modo usuário (S=0)
     // o restante do quadro começa zerado mesmo
 
-    processos[pos_disp].estado = PRONTO;
+    so_muda_estado(pos_disp, PRONTO);
     processos[pos_disp].motivo_bloqueio = SEM_BLOQUEIO;
     processos[pos_disp].pid_esperando = 0;
     processos[pos_disp].char_pendente = 0;
     return processos[pos_disp].pid;
 }
 
-// busca um processo vivo (ou seja, PRONTO ou BLOQUEADO) pelo PID.
+// busca um processo vivo (ou seja, PRONTO, BLOQUEADO ou EXECUTANDO) pelo PID.
 // retorna o índice na tabela, ou -1 se não encontrar.
 int busca_processo(int pid) {
     for(int i = 0; i < MAX_PROCESSOS; i++) {
@@ -194,7 +239,7 @@ int so_espera_processo(int pid) {
 
     processos[processo_atual].motivo_bloqueio = ESPERA_PROCESSO;
     processos[processo_atual].pid_esperando = pid;
-    processos[processo_atual].estado = BLOQUEADO;
+    so_muda_estado(processo_atual, BLOQUEADO);
     return 0;
 }
 
@@ -205,7 +250,7 @@ int so_espera_e_escalona(int pid, int *quadro_temp) {
 
     if(so_espera_processo(pid) == -1) return -1;    // espera inválida
 
-    so_escalona();  // escolhe outro processo, já que o chamador deixou de estar PRONTO
+    so_escalona();  // escolhe outro processo, já que o chamador deixou de estar EXECUTANDO
 
     if(restaura_quadro(quadro_temp)) return 1;  // preparou o contexto do novo escolhido
 
@@ -220,7 +265,7 @@ void so_desbloqueia_esperando(int pid) {
             processos[i].quadro[0] = 0; // retorno de sucesso da syscall em r0
             processos[i].motivo_bloqueio = SEM_BLOQUEIO;
             processos[i].pid_esperando = 0;
-            processos[i].estado = PRONTO;
+            so_muda_estado(i, PRONTO);
         }
     }
 }
@@ -232,7 +277,7 @@ int so_mata_processo(int pid) {
     int indice = busca_processo(pid);
     if(indice == -1) return -1;
 
-    processos[indice].estado = DISPONIVEL;
+    so_muda_estado(indice, DISPONIVEL);
     processos[indice].pid = 0;
     so_desbloqueia_esperando(pid);
     return 0;
@@ -276,7 +321,7 @@ void so_le() {
     }
 
     processos[processo_atual].motivo_bloqueio = ESPERA_LEITURA;
-    processos[processo_atual].estado = BLOQUEADO;
+    so_muda_estado(processo_atual, BLOQUEADO);
 }
 
 // salva o contexto, trata a leitura e prepara o processo que vai executar.
@@ -299,7 +344,7 @@ int so_le_e_escalona(int *quadro_temp) {
 void so_escreve(int c) {
     if(processo_atual == -1) return;
 
-    // consulta a disponibilidade uma vez, se pode escrever, o processo continua PRONTO
+    // consulta a disponibilidade uma vez, se pode escrever, o processo continua EXECUTANDO
     if(console_pode_escrever()) {
         console_escreve(c);
         processos[processo_atual].quadro[0] = 0; // sucesso da syscall: o rete vai restaurar esse valor em r0
@@ -309,7 +354,7 @@ void so_escreve(int c) {
     // não escreve agora. guarda o caractere para so_trata_pendencias realizar a operação depois
     processos[processo_atual].char_pendente = c;
     processos[processo_atual].motivo_bloqueio = ESPERA_ESCRITA;
-    processos[processo_atual].estado = BLOQUEADO; // o escalonador deixa de selecionar esse processo
+    so_muda_estado(processo_atual, BLOQUEADO);  // o escalonador deixa de selecionar esse processo
 }
 
 // salva o contexto, trata a escrita e prepara quem vai executar.
@@ -320,7 +365,7 @@ int so_escreve_e_escalona(int c, int *quadro_temp) {
 
     salva_quadro(quadro_temp); // guarda o contexto antes de so_escreve alterar o r0 salvo
     so_escreve(c); // escreve e prepara retorno 0, ou registra a pendência e bloqueia
-    so_escalona(); // mantém o chamador se está PRONTO. se bloqueou, escolhe outro
+    so_escalona(); // mantém o chamador se está EXECUTANDO. se bloqueou, escolhe outro
 
     // copia o quadro escolhido, mesmo se for do próprio chamador, agora com o retorno da escrita
     if(restaura_quadro(quadro_temp)) return 1;
@@ -337,7 +382,7 @@ void so_trata_pendencias() {
         if(processos[i].estado == BLOQUEADO && processos[i].motivo_bloqueio == ESPERA_LEITURA && console_tem_entrada()) {
             processos[i].quadro[0] = console_le(); // o caractere será devolvido em r0 quando esse processo retomar
             processos[i].motivo_bloqueio = SEM_BLOQUEIO;
-            processos[i].estado = PRONTO; // a leitura já terminou. o escalonador pode escolher esse processo
+            so_muda_estado(i, PRONTO);  // a leitura já terminou. o escalonador pode escolher esse processo
         }
         // só completa uma escrita bloqueada se o console estiver pronto para receber o caractere
         if(processos[i].estado == BLOQUEADO && processos[i].motivo_bloqueio == ESPERA_ESCRITA && console_pode_escrever()) {
@@ -345,7 +390,7 @@ void so_trata_pendencias() {
             processos[i].quadro[0] = 0; // prepara o retorno de sucesso em r0
             processos[i].char_pendente = 0; // limpa a pendência que acabou de ser atendida
             processos[i].motivo_bloqueio = SEM_BLOQUEIO;
-            processos[i].estado = PRONTO; // só pode retomar depois que a escrita foi realizada
+            so_muda_estado(i, PRONTO);  // só pode retomar depois que a escrita foi realizada
         }
     }
 }
@@ -355,7 +400,7 @@ void so_trata_pendencias() {
 int so_console_e_escalona(int *quadro_temp) {
     salva_quadro(quadro_temp); // guarda o interrompido. se a CPU estava ociosa, processo_atual é -1
     so_trata_pendencias(); // completa a E/S pendente que for possível e coloca os processos atendidos em PRONTO
-    so_escalona(); // mantém o atual pronto ou escolhe um outro processo desbloqueado
+    so_escalona(); // mantém o atual EXECUTANDO ou escolhe um outro processo PRONTO
 
     if(restaura_quadro(quadro_temp)) return 1;
 
