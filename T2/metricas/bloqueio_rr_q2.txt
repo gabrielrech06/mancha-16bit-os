@@ -1,0 +1,50 @@
+OOOIIIOOOIIIOOOIIIOOOIII[x]OOIIIOOOIIIOOOIIIOOOIIIOOOIIIOOOIII[y]OOIIIOOOIIIOOOIIIOOOIIIOOOIIIOOOIIIOOO
+
+=============== METRICAS DO SO ===============
+escalonador=round-robin quantum=2 intervalo=20000
+tempos em instrucoes; media de resposta truncada
+processos_criados=3 preempcoes=33
+tempo_total=1331462 tempo_ocioso=0
+interrupcoes por vetor:
+  vetor=0 quantidade=0
+  vetor=1 quantidade=0
+  vetor=2 quantidade=0
+  vetor=3 quantidade=0
+  vetor=4 quantidade=0
+  vetor=5 quantidade=0
+  vetor=6 quantidade=0
+  vetor=7 quantidade=112
+  vetor=8 quantidade=3
+  vetor=9 quantidade=0
+  vetor=10 quantidade=66
+  vetor=11 quantidade=0
+  vetor=12 quantidade=0
+  vetor=13 quantidade=0
+  vetor=14 quantidade=0
+  vetor=15 quantidade=0
+historico dos processos:
+
+PID=1 terminado
+  criacao=2448 termino=1331462 retorno=1329014
+  preempcoes=0
+  pronto: entradas=4 tempo=196570
+  bloqueado: entradas=3 tempo=1103400
+  executando: entradas=4 tempo=29044
+  resposta_media=65256 amostras=3
+
+PID=2 terminado
+  criacao=5649 termino=1325106 retorno=1319457
+  preempcoes=17
+  pronto: entradas=18 tempo=673528
+  bloqueado: entradas=0 tempo=0
+  executando: entradas=17 tempo=645929
+  resposta_media=- (sem amostras) amostras=0
+
+PID=3 terminado
+  criacao=7650 termino=1327555 retorno=1319905
+  preempcoes=16
+  pronto: entradas=17 tempo=693731
+  bloqueado: entradas=0 tempo=0
+  executando: entradas=16 tempo=626174
+  resposta_media=- (sem amostras) amostras=0
+=============== FIM DAS METRICAS ===============

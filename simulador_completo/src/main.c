@@ -8,6 +8,7 @@
 // comandos do operador (digitados na linha de comando, seguidos de enter):
 //   E<texto>  poe <texto> na fila de entrada da console
 //   Z         limpa a tela de saida da console
+//   S<arquivo> salva o buffer de saida da console em um arquivo de texto
 //   D<n>      muda a velocidade da simulacao (n de 0 a 9; 0 e' a mais rapida)
 //   1         executa uma instrucao (ou atende uma interrupcao) e para
 //   C         continua a execucao (continua)
@@ -118,6 +119,19 @@ int main(int argc, char *argv[])
               console_limpa_saida(disp);
               snprintf(mensagem, sizeof(mensagem), "tela da console limpa");
               break;
+
+            case 'S': case 's': {
+              while (*resto == ' ') resto++;
+              if(*resto == '\0') {
+                snprintf(mensagem, sizeof(mensagem), "uso: S<arquivo>");
+              }
+              else {
+                char erro_saida[256];
+                if (console_salva_saida(disp, resto, erro_saida, sizeof(erro_saida))) snprintf(mensagem, sizeof(mensagem), "saida salva em %.160s", resto);
+                else snprintf(mensagem, sizeof(mensagem), "%s", erro_saida);
+              }
+              break;
+            }
 
             case 'D': case 'd':
               if (resto[0] >= '0' && resto[0] <= '9') {

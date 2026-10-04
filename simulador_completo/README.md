@@ -119,18 +119,23 @@ Requer terminal com pelo menos 90 colunas x 36 linhas.
 
 ### Comandos do operador
 
-Os mesmos do simulador do Mancha Mínimo:
+Os comandos do simulador do Mancha Mínimo, com a opção de salvar a saída:
 
 | comando   | efeito |
 |-----------|--------|
 | `E<texto>`| põe `<texto>` (seguido de um `\n`) na fila de entrada da console |
 | `Z`       | limpa a tela de saída da console |
+| `S<arquivo>` | salva o buffer de saída da console em um arquivo de texto (sobrescreve o arquivo, se existir) |
 | `D<n>`    | muda a velocidade da simulação, `n` de 0 (mais rápida) a 9 (mais lenta) |
 | `1`       | executa uma instrução (ou atende uma interrupção pendente) e pára |
 | `C`       | continua a execução |
 | `P`       | pára a execução |
 | `R`       | reinicia a CPU (registradores em 0, refaz o boot do quadro 0) |
 | `F`       | termina o simulador |
+
+A janela do console mostra as últimas seis linhas. Para ler as métricas do
+T2 depois do `halt`, use, por exemplo, `S/tmp/metricas-t2.txt` e abra o arquivo
+em um editor. O buffer mantém os últimos 32768 bytes; `Z` apaga esse conteúdo.
 
 ## Exemplos (`exemplos/`)
 

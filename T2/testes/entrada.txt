@@ -1,0 +1,5 @@
+# contador global de instruções do simulador, contado desde o boot, e caractere.
+# cada linha envia somente o caractere indicado, sem adicionar newline.
+250000 x
+750000 y
+1250000 q

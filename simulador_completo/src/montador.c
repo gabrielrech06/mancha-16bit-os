@@ -25,7 +25,9 @@
 #include "instrucao.h"
 #include "objeto.h"
 
-#define MAX_LINHAS 16384
+// O mcc emite uma linha .db por byte de arrays globais zerados.
+// Reserva espaço para montar também os arrays de métricas dos trabalhos.
+#define MAX_LINHAS 65536
 #define MAX_SIMBOLOS 4096
 #define MAX_PUBLICOS 256
 

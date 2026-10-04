@@ -1,0 +1,42 @@
+OOOOOOIIIIIIIOOOOOOIIIIIIOOOOOOOIIIIIIO
+
+=============== METRICAS DO SO ===============
+escalonador=prioridade quantum=4 intervalo=20000
+tempos em instrucoes; media de resposta truncada
+processos_criados=2 preempcoes=6
+tempo_total=512245 tempo_ocioso=0
+interrupcoes por vetor:
+  vetor=0 quantidade=0
+  vetor=1 quantidade=0
+  vetor=2 quantidade=0
+  vetor=3 quantidade=0
+  vetor=4 quantidade=0
+  vetor=5 quantidade=0
+  vetor=6 quantidade=0
+  vetor=7 quantidade=43
+  vetor=8 quantidade=0
+  vetor=9 quantidade=0
+  vetor=10 quantidade=25
+  vetor=11 quantidade=0
+  vetor=12 quantidade=0
+  vetor=13 quantidade=0
+  vetor=14 quantidade=0
+  vetor=15 quantidade=0
+historico dos processos:
+
+PID=1 terminado
+  criacao=2448 termino=512245 retorno=509797
+  preempcoes=3
+  pronto: entradas=4 tempo=242814
+  bloqueado: entradas=0 tempo=0
+  executando: entradas=4 tempo=266983
+  resposta_media=- (sem amostras) amostras=0
+
+PID=2 terminado
+  criacao=5661 termino=508338 retorno=502677
+  preempcoes=3
+  pronto: entradas=4 tempo=265562
+  bloqueado: entradas=0 tempo=0
+  executando: entradas=3 tempo=237115
+  resposta_media=- (sem amostras) amostras=0
+=============== FIM DAS METRICAS ===============

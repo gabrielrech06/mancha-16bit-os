@@ -1,0 +1,7 @@
+programa=/tmp/tmp.XEAAEgAtuD/programa.mob
+roteiro=/home/gabriel/Documents/trabalho-so/mancha/T2/testes/entrada.txt
+limite=5000000
+entrada instrucao=250000 byte=0x78
+entrada instrucao=750000 byte=0x79
+entrada instrucao=1250000 byte=0x71
+resultado=halt instrucoes=1395383 entradas_enviadas=3 entradas_previstas=3

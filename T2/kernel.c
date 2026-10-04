@@ -1,3 +1,5 @@
+#include "tempo.h"
+
 // constantes
 #define MAX_PROCESSOS 16
 #define TAM_PILHA 256
@@ -16,6 +18,30 @@
 #define ESCALONADOR_PRIORIDADE 1
 #define ESCALONADOR ESCALONADOR_PRIORIDADE // política do escalonador usada na compilação, mudar aqui para testar nas demos
 
+#define NUM_INTERRUPCOES 16
+#define INT_SYSCALL 7
+#define INT_CONSOLE 8
+#define INT_RELOGIO 10
+#define NUM_ESTADOS 4    // usar PRONTO, BLOQUEADO e EXECUTANDO diretamente como índices
+#define MAX_REGISTROS 64 // capacidade do histórico de processos criados durante a execução
+
+
+// mantém as métricas de um processo, inclusive depois que ele morrer.
+struct MetricasProcesso {
+    int pid;        // identifica a quem pertence este registro
+    int terminou;   // indica se o processo já morreu
+    int preempcoes; // número de preempcoes que esse processo sofreu
+    struct Tempo criacao; // instante da criação
+    struct Tempo termino; // instante da morte, válido quando terminou == 1
+    int entradas_estado[NUM_ESTADOS];       // quantas vezes entrou em cada estado
+    struct Tempo tempo_estado[NUM_ESTADOS]; // tempo acumulado em cada estado
+    struct Tempo inicio_estado; // início da permanência atual no estado, usado para calcular sua duração na próxima mudança
+    int aguardando_resposta;     // 1 se desbloqueou e ainda espera voltar a executar, 0 quando não tem essa espera pendente
+    struct Tempo desbloqueio;   // instante em que desbloqueou, a partir do qual medimos a espera pela CPU
+    struct Tempo soma_respostas; // soma dos tempos entre desbloquear e voltar a executar, usada no cálculo da média
+    int quantidade_respostas;   // quantidade de esperas já concluídas, é o divisor da média de resposta
+};
+
 
 // struct de um processo
 struct Processo {
@@ -27,6 +53,7 @@ struct Processo {
     int motivo_bloqueio;    // motivo do bloqueio, logo, o que o processo precisa para voltar a PRONTO
     int pid_esperando;      // PID do processo que está se esperando a morte
     int char_pendente;      // caractere pendente para escrita
+    int indice_metricas;    // posição do registro desse processo no histórico de métricas do processo
 };
 
 int processo_atual = -1; // guardaum  índice da tabela, uso do -1 para indicar que nenhum processo está em execução
@@ -38,8 +65,28 @@ int quantum_restante = 0; // interrupções restantes da fatia do processo atual
 
 struct Processo processos[MAX_PROCESSOS]; // o vetor/tabela de processos
 
+
+struct Tempo tempo_intervalos;  // tempo correspondente aos intervalos completos já contabilizados.
+struct Tempo duracao_intervalo; // duração de um intervalo do relógio, na representação de Tempo.
+struct Tempo tempo_ocioso;  // soma dos períodos em que todos os processos vivos estavam bloqueados.
+struct Tempo inicio_ocioso; // instante em que começou o período ocioso atual.
+int interrupcoes[NUM_INTERRUPCOES]; // quantidade de atendimentos de cada vetor.
+struct Tempo tempo_total; // tempo total do SO, fixado no instante da morte do init
+
+
+int ultimo_contador = 0;    // última leitura do contador do dispositivo
+int virada_antecipada = 0;  // já contamos um reinício cuja interrupção ainda não foi atendida
+int total_processos_criados = 0; // inclui o init e conta somente criações bem-sucedidas
+int total_preempcoes = 0;   // quantas vezes um processo perdeu sua fatia por esgotar o quantum
+int sistema_ocioso = 0;     // indica se estamos dentro de um periodo ocioso
+int so_encerrado = 0;     // indica que as métricas finais já foram fechadas
+
+struct MetricasProcesso metricas_processos[MAX_REGISTROS];
+int quantidade_registros = 0; // quantidade de registros ocupados no histórico
+
 int so_cria_processo(int end_inicio);
 int so_escalona();
+int so_tem_processos_vivos();
 void init(); // primeiro processo, definido em programas.c. o kernel precisa do endereço dele para criar.
 
 // acesso ao console para o C do kernel, executado em modo supervisor!
@@ -48,10 +95,61 @@ int console_le(); // retira um caractere, deve ser chamado só quando tem entrad
 int console_pode_escrever(); // diferente de 0 se o console aceita um caractere de saída
 void console_escreve(int c); // escreve um caractere no console
 
+// acesso ao relógio pelo kernel, implementado em ponte.asm.
+int relogio_intervalo(); // instruções por intervalo: INTERVALO_RELOGIO na ponte, atualmente 20000
+int relogio_contador();  // instruções dentro do intervalo atual
+
+
+// inicializa a contagem do tempo. deve ser chamado com o relógio ainda parado e zerado.
+void so_tempo_init() {
+    int intervalo = relogio_intervalo();
+    tempo_zera(&tempo_intervalos);
+
+    // o período do dispositivo pode ser diferente da base usada para representar tempos.
+    duracao_intervalo.alto = intervalo / BASE_TEMPO;
+    duracao_intervalo.baixo = intervalo % BASE_TEMPO;
+
+    ultimo_contador = 0;
+    virada_antecipada = 0;
+}
+
+// consulta o tempo acumulado em instruções e grava em `agora`.
+void so_tempo_agora(struct Tempo *agora) {
+    int contador = relogio_contador();
+    struct Tempo parcial;
+
+    // o contador ficou menor: passou pelo limite e reiniciou.
+    // contamos esse intervalo agora, mesmo que sua interrupção esteja pendente.
+    if(contador < ultimo_contador) {
+        tempo_soma(&tempo_intervalos, &duracao_intervalo, &tempo_intervalos);
+        virada_antecipada = 1;
+    }
+
+    ultimo_contador = contador;
+
+    // representa também as instruções decorridas dentro do intervalo atual.
+    parcial.alto = contador / BASE_TEMPO;
+    parcial.baixo = contador % BASE_TEMPO;
+
+    tempo_soma(&tempo_intervalos, &parcial, agora);
+}
+
+// contabiliza uma interrupção do relógio, uma vez por atendimento.
+void so_tempo_tique() {
+    int contador = relogio_contador();
+
+    // se uma consulta já percebeu o reinício, esse intervalo já foi somado.
+    if(!virada_antecipada) tempo_soma(&tempo_intervalos, &duracao_intervalo, &tempo_intervalos);
+
+    // começa a acompanhar as próximas leituras a partir do intervalo atual.
+    ultimo_contador = contador;
+    virada_antecipada = 0;
+}
+
 // copia 16 palavras de um quadro `src` para outro quadro `dest`
 void copia_um_quadro(int *src, int*dest) {
     for(int i = 0; i < 16; i++) {
-        dest[i] = src[i]; 
+        dest[i] = src[i];
     }
 }
 
@@ -87,12 +185,129 @@ void so_atualiza_prioridade(int indice) {
     processos[indice].prioridade = (processos[indice].prioridade + fracao_usada) / 2;
 }
 
-// altera o estado e mantém a fila de prontos consistente.
-// depois, também vai contabilizar os tempos e as entradas nos estados.
+// acompanha o início e o fim dos períodos em que todos os processos vivos estão bloqueados.
+void so_atualiza_ociosidade() {
+    if(so_encerrado) return;
+
+    int tem_executando = processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO;
+    int deve_ficar_ocioso = !tem_executando && quantidade_prontos == 0 && so_tem_processos_vivos();
+
+    struct Tempo agora;
+    struct Tempo duracao;
+
+    // continua na mesma situação. mantém o início original do período.
+    if(deve_ficar_ocioso == sistema_ocioso) return;
+
+    so_tempo_agora(&agora);
+
+    if(deve_ficar_ocioso) {
+        // todos ficaram bloqueados: guarda quando começou a ociosidade.
+        tempo_copia(&agora, &inicio_ocioso);
+    }
+    else {
+        // terminou o período ocioso: calcula sua duração e soma ao total.
+        tempo_subtrai(&agora, &inicio_ocioso, &duracao);
+        tempo_soma(&tempo_ocioso, &duracao, &tempo_ocioso);
+    }
+
+    sistema_ocioso = deve_ficar_ocioso;
+}
+
+// fixa as métricas no instante da morte do init.
+// fecha os períodos dos processos que ainda estavam vivos.
+void so_metricas_finaliza(struct Tempo *fim) {
+    if(so_encerrado) return;
+    so_encerrado = 1;
+    tempo_copia(fim, &tempo_total);
+
+    struct Tempo duracao;
+
+    for(int i = 0; i < MAX_PROCESSOS; i++) {
+        if(processos[i].estado == DISPONIVEL) continue;
+
+        int registro = processos[i].indice_metricas;
+        struct MetricasProcesso *m = &metricas_processos[registro];
+
+        // o init já teve seu último estado contabilizado antes desta chamada.
+        if(m->terminou) continue;
+
+        int estado = processos[i].estado;
+
+        // fecha a permanência no estado atual até o encerramento do SO.
+        tempo_subtrai(fim, &m->inicio_estado, &duracao);
+        tempo_soma(&m->tempo_estado[estado], &duracao, &m->tempo_estado[estado]);
+
+        tempo_copia(fim, &m->inicio_estado);
+    }
+
+    // se o SO estava ocioso, fecha também esse período.
+    if(sistema_ocioso) {
+        tempo_subtrai(fim, &inicio_ocioso, &duracao);
+        tempo_soma(&tempo_ocioso, &duracao, &tempo_ocioso);
+        sistema_ocioso = 0;
+    }
+}
+
+// registra o tempo do estado anterior e a entrada no novo estado.
+// quando o novo estado é DISPONIVEL, registra a morte do processo.
+void so_metricas_estado(int indice, int estado_anterior, int novo_estado) {
+    int registro = processos[indice].indice_metricas;
+    if(registro == -1) return; // entrada ainda sem registro de histórico associado
+
+    struct MetricasProcesso *m = &metricas_processos[registro];
+    struct Tempo agora;
+    struct Tempo duracao;
+
+    // a primeira entrada em PRONTO começa no instante registrado na criação.
+    if(estado_anterior == DISPONIVEL) {
+        tempo_copia(&m->criacao, &agora);
+    }
+    else {
+        // fecha a permanência no estado anterior e acumula sua duração.
+        so_tempo_agora(&agora);
+        tempo_subtrai(&agora, &m->inicio_estado, &duracao);
+        tempo_soma(&m->tempo_estado[estado_anterior], &duracao, &m->tempo_estado[estado_anterior]);
+    }
+
+    // desbloqueou: começa a medir quanto espera até voltar a executar.
+    if(estado_anterior == BLOQUEADO && novo_estado == PRONTO) {
+        tempo_copia(&agora, &m->desbloqueio);
+        m->aguardando_resposta = 1;
+    }
+
+    // voltou a executar após desbloquear: conclui uma amostra de resposta.
+    if(estado_anterior == PRONTO && novo_estado == EXECUTANDO && m->aguardando_resposta) {
+        tempo_subtrai(&agora, &m->desbloqueio, &duracao);
+        tempo_soma(&m->soma_respostas, &duracao, &m->soma_respostas);
+
+        m->quantidade_respostas++;
+        m->aguardando_resposta = 0;
+    }
+
+    if(novo_estado == DISPONIVEL) {
+        // terminou: guarda o instante para calcular o tempo de retorno.
+        m->terminou = 1;
+        tempo_copia(&agora, &m->termino);
+        m->aguardando_resposta = 0;
+
+        // o init tem PID 1, e sua morte define o instante final do SO.
+        if(m->pid == 1) so_metricas_finaliza(&agora);
+    }
+    else {
+        // conta a entrada e começa a medir a permanência no novo estado.
+        m->entradas_estado[novo_estado]++;
+        tempo_copia(&agora, &m->inicio_estado);
+    }
+}
+
+// registra as métricas da mudança, altera o estado e mantém a fila de prontos consistente.
+// também atualiza a prioridade quando o processo perde a CPU e acompanha a ociosidade.
 void so_muda_estado(int indice, int novo_estado) {
     int estado_anterior = processos[indice].estado;
 
     if(estado_anterior == novo_estado) return;  // repetir o mesmo estado não representa uma nova transição
+
+    so_metricas_estado(indice, estado_anterior, novo_estado);
 
     // perdeu a CPU porque bloqueou ou porque foi preemptado.
     // calcula antes de o escalonador renovar quantum_restante para outro processo.
@@ -111,14 +326,37 @@ void so_muda_estado(int indice, int novo_estado) {
     if(novo_estado == PRONTO) {
         so_fila_insere(indice);
     }
+
+    so_atualiza_ociosidade();
+}
+
+// zera os contadores antes da criação do init.
+void so_metricas_init() {
+    total_processos_criados = 0;
+    total_preempcoes = 0;
+    sistema_ocioso = 0;
+    tempo_zera(&tempo_ocioso);
+    tempo_zera(&inicio_ocioso);
+    for(int i = 0; i < NUM_INTERRUPCOES; i++) interrupcoes[i] = 0;
+    quantidade_registros = 0;
+    so_encerrado = 0;
+    tempo_zera(&tempo_total);
+}
+
+// registra uma interrupção atendida pelo SO.
+// o número identifica o vetor, não o número da syscall.
+void so_conta_interrupcao(int numero) {
+    interrupcoes[numero]++;
 }
 
 // inicializa a tabela de processos e a fila de prontos, colocando o `init` como primeira entrada e prepara seu contexto para CPU começar a executar.
 void init_processos(int *quadro_boot) {
+    so_metricas_init();
     quantidade_prontos = 0;
 
     // inicializar a tabela com todas as entradas como DISPONIVEL
     for(int i = 0; i < MAX_PROCESSOS; i++) {
+        processos[i].indice_metricas = -1; // entrada ainda sem registro de histórico de métricas associado
         so_muda_estado(i, DISPONIVEL);
     }
 
@@ -202,9 +440,42 @@ int so_tem_processos_vivos() {
     return 0;
 }
 
+// reserva e inicializa um registro permanente no histórico.
+// retorna seu índice, ou -1 se o histórico estiver cheio.
+int so_metricas_cria(int pid) {
+    if(quantidade_registros >= MAX_REGISTROS) return -1;
 
-// cria um processo pronto para executar 
-// retorna o pid do novo processo criado, ou -1 se a tabela de processos estar cheia
+    int indice = quantidade_registros;
+    struct MetricasProcesso *m = &metricas_processos[indice];
+
+    // identifica o processo e inicializa seus contadores
+    m->pid = pid;
+    m->terminou = 0;
+    m->preempcoes = 0;
+    m->aguardando_resposta = 0;
+    m->quantidade_respostas = 0;
+
+    // ainda não morreu nem passou por uma espera após desbloquear
+    tempo_zera(&m->termino);
+    tempo_zera(&m->desbloqueio);
+    tempo_zera(&m->soma_respostas);
+
+    // começa sem entradas ou tempo acumulado nos estados
+    for(int i = 0; i < NUM_ESTADOS; i++) {
+        m->entradas_estado[i] = 0;
+        tempo_zera(&m->tempo_estado[i]);
+    }
+
+    // registra a criação e prepara a referência para medir o primeiro estado.
+    so_tempo_agora(&m->criacao);
+    tempo_copia(&m->criacao, &m->inicio_estado);
+
+    quantidade_registros++;
+    return indice;
+}
+
+// cria um processo pronto para executar
+// retorna o pid do novo processo criado, ou -1 se a tabela de processos ou o histórico de métricas estiver cheio
 int so_cria_processo(int end_inicio) {
     int pos_disp;
 
@@ -220,7 +491,12 @@ int so_cria_processo(int end_inicio) {
         processos[pos_disp].quadro[j] = 0;
     }
 
-    // pid do novo processo
+    // reserva as métricas antes de consumir o próximo PID
+    int indice_metricas = so_metricas_cria(proximo_pid);
+    if(indice_metricas == -1) return -1;
+
+    // associa o processo ao seu registro permanente
+    processos[pos_disp].indice_metricas = indice_metricas;
     processos[pos_disp].pid = proximo_pid;
     proximo_pid = proximo_pid + 1;
 
@@ -234,6 +510,7 @@ int so_cria_processo(int end_inicio) {
     processos[pos_disp].motivo_bloqueio = SEM_BLOQUEIO;
     processos[pos_disp].pid_esperando = 0;
     processos[pos_disp].char_pendente = 0;
+    total_processos_criados++;
     return processos[pos_disp].pid;
 }
 
@@ -290,14 +567,14 @@ void so_desbloqueia_esperando(int pid) {
 
 // mata.
 // mata liberando a entrada na tabela de processos, então um novo processo pode ocupar aquela entrada.
-// retorna 0 se conseguiu matar, -1 se não matou por não achar pelo `pid` fornecido. 
+// retorna 0 se conseguiu matar, -1 se não matou por não achar pelo `pid` fornecido.
 int so_mata_processo(int pid) {
     int indice = busca_processo(pid);
     if(indice == -1) return -1;
 
     so_muda_estado(indice, DISPONIVEL);
     processos[indice].pid = 0;
-    so_desbloqueia_esperando(pid);
+    if(!so_encerrado) so_desbloqueia_esperando(pid);    // depois da morte do init, o SO encerra sem retomar os processos esperando
     return 0;
 }
 
@@ -308,6 +585,7 @@ int so_mata_processo(int pid) {
 //      - 0 se morreu outro processo e o atual continua executando
 //      - 1 se o atual morreu e o quadro de outro processo já está pronto para o `rete`
 //      - 2 se o processo atual morreu e não tem processo PRONTO na tabela de processos
+//      - 3 se o init morreu e o SO deve encerrar
 int so_mata_e_escalona(int pid, int *quadro_temp) {
     int anterior;
     int matou;
@@ -318,6 +596,8 @@ int so_mata_e_escalona(int pid, int *quadro_temp) {
     matou = so_mata_processo(pid);
     // não achou o processo para matar, BIOS devolve erro ao que chamou
     if(matou == -1) return -1;
+
+    if(so_encerrado) return 3;  // a ponte recebe 3 e encerra, sem colocar outro processo para executar
 
     so_escalona();
     // se o so_escalona nao alterou `processo_atual`, significa que foi outro processo que morreu, o mesmo processo deve continuar em execução
@@ -416,6 +696,7 @@ void so_trata_pendencias() {
 // trata a chegada de entrada depois que a BIOS preencheu o buffer.
 // retorna 1 se preparou um quadro, ou 2 se não tem processo PRONTO.
 int so_console_e_escalona(int *quadro_temp) {
+    so_conta_interrupcao(INT_CONSOLE);
     salva_quadro(quadro_temp); // guarda o interrompido. se a CPU estava ociosa, processo_atual é -1
     so_trata_pendencias(); // completa a E/S pendente que for possível e coloca os processos atendidos em PRONTO
     so_escalona(); // mantém o atual EXECUTANDO ou escolhe um outro processo PRONTO
@@ -429,6 +710,7 @@ int so_console_e_escalona(int *quadro_temp) {
 // quando a fatia acaba, devolve o atual ao final da fila de prontos.
 // retorna 1 se preparou um quadro para executar, ou 2 se não tem processo PRONTO.
 int so_relogio_e_escalona(int *quadro_temp) {
+    so_conta_interrupcao(INT_RELOGIO);
     salva_quadro(quadro_temp); // preserva o contexto, se tava ocioso, não copia
 
     // só desconta quantum quando existe um processo executando
@@ -439,6 +721,12 @@ int so_relogio_e_escalona(int *quadro_temp) {
 
     // o atual esgotou sua fatia. mudar para PRONTO coloca ele no final da fila de prontos
     if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO && quantum_restante == 0) {
+        total_preempcoes++;
+
+        // registra também qual processo sofreu essa preempção
+        int registro = processos[processo_atual].indice_metricas;
+        metricas_processos[registro].preempcoes++;
+
         so_muda_estado(processo_atual, PRONTO);
     }
 
@@ -448,4 +736,111 @@ int so_relogio_e_escalona(int *quadro_temp) {
     if(restaura_quadro(quadro_temp)) return 1;
 
     return 2; // a ponte deve entrar no caminho ocioso ou encerrar
+}
+
+// impressão em modo supervisor, implementada em ponte.asm.
+// não tem uso de syscalls aqui, as métricas já foram fechadas e o relógio está parado.
+void console_imprime(char *texto);
+void console_imprime_int(int valor);
+
+// escreve o tempo completo sem tentar convertê-lo para um único int.
+// quando alto existe, baixo precisa ocupar quatro dígitos, ex, [12, 34] vira 120034.
+void so_imprime_tempo(struct Tempo *tempo) {
+    if(tempo->alto != 0) {
+        console_imprime_int(tempo->alto);
+        if(tempo->baixo < 1000) console_escreve('0');
+        if(tempo->baixo < 100) console_escreve('0');
+        if(tempo->baixo < 10) console_escreve('0');
+    }
+    console_imprime_int(tempo->baixo);
+}
+
+// escreve uma identificação seguida de um contador inteiro.
+void so_imprime_contador(char *nome, int valor) {
+    console_imprime(nome);
+    console_imprime_int(valor);
+}
+
+// escreve uma identificação seguida de um tempo em instruções.
+void so_imprime_duracao(char *nome, struct Tempo *tempo) {
+    console_imprime(nome);
+    so_imprime_tempo(tempo);
+}
+
+// apresenta as entradas e o tempo acumulado em um dos estados do processo.
+void so_imprime_estado(struct MetricasProcesso *m, int estado, char *nome) {
+    console_imprime(nome);
+    so_imprime_contador(": entradas=", m->entradas_estado[estado]);
+    so_imprime_duracao(" tempo=", &m->tempo_estado[estado]);
+    console_imprime("\n");
+}
+
+// apresenta um registro do histórico de métricas de um processo
+void so_imprime_processo(struct MetricasProcesso *m) {
+    struct Tempo retorno;
+    struct Tempo media;
+
+    so_imprime_contador("\nPID=", m->pid);
+    if(m->terminou) console_imprime(" terminado\n");
+    else console_imprime(" ativo ao encerrar\n");
+
+    so_imprime_duracao("  criacao=", &m->criacao);
+    if(m->terminou) {
+        so_imprime_duracao(" termino=", &m->termino);
+        tempo_subtrai(&m->termino, &m->criacao, &retorno);
+        so_imprime_duracao(" retorno=", &retorno);
+    }
+    else {
+        console_imprime(" termino=- retorno=-");
+    }
+
+    so_imprime_contador("\n  preempcoes=", m->preempcoes);
+    console_imprime("\n");
+    so_imprime_estado(m, PRONTO, "  pronto");
+    so_imprime_estado(m, BLOQUEADO, "  bloqueado");
+    so_imprime_estado(m, EXECUTANDO, "  executando");
+
+    console_imprime("  resposta_media=");
+    if(m->quantidade_respostas == 0) {
+        // não houve espera completa entre desbloquear e voltar a executar.
+        console_imprime("- (sem amostras)");
+    }
+    else {
+        tempo_divide(&m->soma_respostas, m->quantidade_respostas, &media);
+        so_imprime_tempo(&media);
+    }
+    so_imprime_contador(" amostras=", m->quantidade_respostas);
+    console_imprime("\n");
+}
+
+// chamada pela ponte depois de desligar o relógio e antes do halt.
+// apresenta somente os dados já fechados no instante da morte do init.
+void so_metricas_imprime() {
+    if(!so_encerrado) return;
+
+    console_imprime("\n=============== METRICAS DO SO ===============\n");
+    console_imprime("escalonador=");
+    if(ESCALONADOR == ESCALONADOR_ROUND_ROBIN) console_imprime("round-robin");
+    else console_imprime("prioridade");
+
+    so_imprime_contador(" quantum=", QUANTUM);
+    so_imprime_contador(" intervalo=", relogio_intervalo());
+    console_imprime("\ntempos em instrucoes; media de resposta truncada\n");
+    so_imprime_contador("processos_criados=", total_processos_criados);
+    so_imprime_contador(" preempcoes=", total_preempcoes);
+    so_imprime_duracao("\ntempo_total=", &tempo_total);
+    so_imprime_duracao(" tempo_ocioso=", &tempo_ocioso);
+
+    console_imprime("\ninterrupcoes por vetor:\n");
+    for(int i = 0; i < NUM_INTERRUPCOES; i++) {
+        so_imprime_contador("  vetor=", i);
+        so_imprime_contador(" quantidade=", interrupcoes[i]);
+        console_imprime("\n");
+    }
+
+    console_imprime("historico dos processos:\n");
+    for(int i = 0; i < quantidade_registros; i++) {
+        so_imprime_processo(&metricas_processos[i]);
+    }
+    console_imprime("=============== FIM DAS METRICAS ===============\n");
 }

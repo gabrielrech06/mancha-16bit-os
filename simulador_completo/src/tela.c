@@ -194,7 +194,7 @@ void tela_desenha(cpu_t *cpu, mem_t *mem, disp_t *disp,
   mvhline(lin_cmd - 1, 0, ACS_HLINE, largura);
   mvprintw(lin_cmd, 1, "comando> %s", linha_comando);
   mvprintw(altura - 1, 1,
-    "E<texto> entra  Z limpa  D<n> velocidade  1 passo  C continua  P para  R reinicia  F fim");
+    "E<texto> entra  S<arq> salva  Z limpa  D<n> vel.  1 passo  C roda  P para  R boot  F sai");
 
   refresh();
 }

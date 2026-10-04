@@ -137,6 +137,19 @@ const char *console_saida(disp_t *d, int *tamanho)
   return d->saida;
 }
 
+bool console_salva_saida(disp_t *d, const char *arquivo, char *erro, size_t erro_tam) {
+  FILE *f = fopen(arquivo, "wb");
+  if(f == NULL) {
+    snprintf(erro, erro_tam, "nao foi possivel abrir '%.160s' para escrita", arquivo);
+    return false;
+  }
+
+  bool sucesso = fwrite(d->saida, 1, (size_t)d->saida_n, f) == (size_t)d->saida_n;
+  if (fclose(f) != 0) sucesso = false;
+  if (!sucesso) snprintf(erro, erro_tam, "falha ao gravar '%.160s'", arquivo);
+  return sucesso;
+}
+
 // ------------------------------------------------------------------ disco
 
 static void dispara_operacao_disco(disp_t *d, uint8_t operacao_valor)

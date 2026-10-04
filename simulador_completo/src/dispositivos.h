@@ -44,7 +44,8 @@
 #define DISCO_TAM_SETOR 512
 
 #define CONSOLE_ENTRADA_MAX 256
-#define CONSOLE_SAIDA_MAX 4096
+// comporta o relatório final com o histórico de até 64 processos do T2.
+#define CONSOLE_SAIDA_MAX 32768
 
 typedef struct dispositivos disp_t;
 
@@ -70,6 +71,8 @@ void disp_confirma_interrupcao(disp_t *d, int numero);
 void console_poe_entrada(disp_t *d, char c);
 void console_limpa_saida(disp_t *d);
 const char *console_saida(disp_t *d, int *tamanho);
+// salva os bytes atualmente mantidos no buffer de saída do console.
+bool console_salva_saida(disp_t *d, const char *arquivo, char *erro, size_t erro_tam);
 
 // informações para a interface (somente leitura)
 void disp_estado_disco(disp_t *d, int unidade, bool *ocupado, bool *erro, int *ticks_restantes);
