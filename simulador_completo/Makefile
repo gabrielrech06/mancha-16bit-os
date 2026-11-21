@@ -17,13 +17,15 @@ MONT_SRC = $(SRC)/montador.c $(COMUM)
 ASM_EXEMPLOS = $(wildcard $(EX)/*.asm)
 MOB_EXEMPLOS = $(ASM_EXEMPLOS:.asm=.mob)
 
-.PHONY: all simulador montador exemplos clean
+.PHONY: all simulador montador mob2bin exemplos clean
 
-all: simulador montador exemplos
+all: simulador montador mob2bin exemplos
 
 simulador: $(BIN)/simulador
 
 montador: $(BIN)/montador
+
+mob2bin: $(BIN)/mob2bin
 
 $(BIN):
 	mkdir -p $(BIN)
@@ -33,6 +35,9 @@ $(BIN)/simulador: $(SIM_SRC) $(wildcard $(SRC)/*.h) | $(BIN)
 
 $(BIN)/montador: $(MONT_SRC) $(wildcard $(SRC)/*.h) | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $(MONT_SRC)
+
+$(BIN)/mob2bin: $(SRC)/mob2bin.c $(SRC)/objeto.c $(SRC)/memoria.c $(SRC)/objeto.h $(SRC)/memoria.h | $(BIN)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
 exemplos: $(BIN)/montador $(MOB_EXEMPLOS)
 
