@@ -93,29 +93,58 @@ uint32_t cpu_traduz_exibicao(cpu_t *cpu, uint16_t virt, bool dados)
 // forward
 static void cpu_interrompe(cpu_t *cpu, int numero);
 
+// Traduz os dois bytes de uma palavra antes do acesso. O segundo byte de
+// uma palavra no fim da página pode estar em outro quadro ou não ter permissão.
+// Para um acesso de byte, segundo é NULL.
+static bool traduz_acesso(cpu_t *cpu, uint16_t virt, bool dados, bool escrita,
+                          uint32_t *primeiro, uint32_t *segundo)
+{
+  trad_t t = traduz(cpu, virt, dados, escrita);
+  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
+  *primeiro = t.endereco;
+  if (segundo != NULL) {
+    *segundo = t.endereco + 1;
+    if (cpu_bit(cpu, SR_P) && (virt & 0x1FF) == 0x1FF) {
+      t = traduz(cpu, (uint16_t)(virt + 1), dados, escrita);
+      if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
+      *segundo = t.endereco;
+    }
+  }
+  return true;
+}
+
+static bool le_virtual(cpu_t *cpu, uint16_t virt, bool dados, bool byte_op, uint16_t *valor)
+{
+  uint32_t primeiro, segundo;
+  if (!traduz_acesso(cpu, virt, dados, false, &primeiro, byte_op ? NULL : &segundo)) return false;
+  uint8_t byte = mem_le_byte(cpu->mem, primeiro);
+  if (byte_op) *valor = byte;
+  else *valor = (uint16_t)((byte << 8) | mem_le_byte(cpu->mem, segundo));
+  return true;
+}
+
 static bool le_instrucao_palavra(cpu_t *cpu, uint16_t *valor)
 {
-  trad_t t = traduz(cpu, cpu->r[7], false, false);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
-  *valor = mem_le_palavra(cpu->mem, t.endereco);
+  if (!le_virtual(cpu, cpu->r[7], false, false, valor)) return false;
   cpu->r[7] = (uint16_t)(cpu->r[7] + 2);
   return true;
 }
 
 static bool le_dado(cpu_t *cpu, uint16_t virt, bool byte_op, uint16_t *valor)
 {
-  trad_t t = traduz(cpu, virt, true, false);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
-  *valor = byte_op ? mem_le_byte(cpu->mem, t.endereco) : mem_le_palavra(cpu->mem, t.endereco);
-  return true;
+  return le_virtual(cpu, virt, true, byte_op, valor);
 }
 
 static bool escreve_dado(cpu_t *cpu, uint16_t virt, bool byte_op, uint16_t valor)
 {
-  trad_t t = traduz(cpu, virt, true, true);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
-  if (byte_op) mem_escreve_byte(cpu->mem, t.endereco, (uint8_t)valor);
-  else mem_escreve_palavra(cpu->mem, t.endereco, valor);
+  uint32_t primeiro, segundo;
+  if (!traduz_acesso(cpu, virt, true, true, &primeiro, byte_op ? NULL : &segundo)) return false;
+  if (byte_op) mem_escreve_byte(cpu->mem, primeiro, (uint8_t)valor);
+  else {
+    // Nenhum byte é gravado se a tradução do segundo falhar.
+    mem_escreve_byte(cpu->mem, primeiro, (uint8_t)(valor >> 8));
+    mem_escreve_byte(cpu->mem, segundo, (uint8_t)valor);
+  }
   return true;
 }
 
@@ -235,17 +264,13 @@ static void grava_operando_porta(cpu_t *cpu, int mod, int dreg, uint16_t imediat
 static bool empilha_dado(cpu_t *cpu, uint16_t valor)
 {
   cpu->r[6] = (uint16_t)(cpu->r[6] - 2);
-  trad_t t = traduz(cpu, cpu->r[6], true, true);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
-  mem_escreve_palavra(cpu->mem, t.endereco, valor);
-  return true;
+  return escreve_dado(cpu, cpu->r[6], false, valor);
 }
 
 static uint16_t desempilha_dado(cpu_t *cpu, bool *ok)
 {
-  trad_t t = traduz(cpu, cpu->r[6], true, false);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); *ok = false; return 0; }
-  uint16_t v = mem_le_palavra(cpu->mem, t.endereco);
+  uint16_t v;
+  if (!le_dado(cpu, cpu->r[6], false, &v)) { *ok = false; return 0; }
   cpu->r[6] = (uint16_t)(cpu->r[6] + 2);
   *ok = true;
   return v;
