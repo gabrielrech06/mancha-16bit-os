@@ -273,6 +273,9 @@ retoma_processo:
 ; abandona a pilha do handler e usa a pilha do núcleo para a execução ociosa.
 sem_pronto:
         ld      sp, pilha_nucleo          ; descarta a cadeia de chamadas da syscall que bloqueou/terminou
+        ld      r0, (_g_so_encerrado)     ; uma falha ao restaurar dados também pode ter matado o init
+        cmp     r0, 0                     ; confere se o C já encerrou o SO
+        jmpc    ne, fim_processos         ; imprime as métricas mesmo se ainda houver outros processos vivos
         call    _f_so_tem_processos_vivos ; r0 = 1 se há processos vivos, mesmo que bloqueados
         call    atualiza_tempo           ; atualiza o relógio antes de ficar ocioso ou parar, preservando r0
         cmp     r0, 0                     ; verifica se a tabela ficou sem processos vivos
@@ -398,17 +401,24 @@ _f_console_imprime_hex:
         pop     bp                        ; restaura o bp do chamador
         ret                               ; volta ao C após o diagnóstico
 
-; int bios_le_setor(int face, int trilha, int setor, int endereco)
+; int bios_transfere_setor(int face, int trilha, int setor, int endereco, int escrita)
 ; passa os argumentos da pilha do mcc para os registradores usados pela BIOS.
-_f_bios_le_setor:
+_f_bios_transfere_setor:
         push    bp                        ; guarda o bp do código C que chamou
         ld      bp, sp                    ; fixa a base para acessar os argumentos
         ld      r0, (bp+4)                ; r0 recebe a face do disco
         ld      r1, (bp+6)                ; r1 recebe a trilha
         ld      r2, (bp+8)                ; r2 recebe o setor
-        ld      r3, (bp+10)               ; r3 recebe os 16 bits do endereço físico de destino
+        ld      r3, (bp+10)               ; r3 recebe o endereço físico de destino ou origem
+        ld      r4, (bp+12)               ; o quinto argumento indica se a operação é de escrita
+        cmp     r4, 0                     ; zero escolhe leitura
+        jmpc    eq, disco_leitura         ; segue para a rotina de leitura da BIOS
+        call    bios_disco_escreve_setor  ; grava o quadro no disco e espera a operação terminar
+        jmp     disco_confere_erro        ; consulta o estado da escrita
+disco_leitura:
         call    bios_disco_le_setor       ; lê 512 bytes e só volta quando o disco termina
-        call    bios_disco_erro           ; consulta o erro da leitura e deixa o resultado em r0
+disco_confere_erro:
+        call    bios_disco_erro           ; consulta o erro da operação e deixa o resultado em r0
         ld      sp, bp                    ; volta ao topo da pilha da ponte
         pop     bp                        ; restaura o bp do chamador
         ret                               ; devolve ao C o erro retornado pela BIOS

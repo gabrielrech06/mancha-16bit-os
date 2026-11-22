@@ -22,7 +22,8 @@ struct Entrada {
 
 static void uso(FILE *destino, const char *executavel) {
     fprintf(destino,
-        "uso: %s programa.mob [--entrada arquivo.txt] [--saida arquivo.txt] [--limite N]\n"
+        "uso: %s programa.mob [--disco imagem.img] [--entrada arquivo.txt] [--saida arquivo.txt] [--limite N]\n"
+        "  --disco: monta a imagem na unidade 0 e grava de volta ao sair\n"
         "  sem --entrada: executa sem inserir caracteres\n"
         "  sem --saida: escreve a saida do console em stdout\n"
         "  --limite: maximo de instrucoes/passos; padrao %ld\n"
@@ -158,6 +159,7 @@ int main(int argc, char **argv) {
     }
 
     const char *programa = argv[1];
+    const char *arquivo_disco = NULL;
     const char *arquivo_entrada = NULL;
     const char *arquivo_saida = NULL;
     long limite = LIMITE_PADRAO;
@@ -170,7 +172,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         const char *valor = argv[++i];
-        if(strcmp(opcao, "--entrada") == 0 && arquivo_entrada == NULL) {
+        if(strcmp(opcao, "--disco") == 0 && arquivo_disco == NULL) {
+            arquivo_disco = valor;
+        }
+        else if(strcmp(opcao, "--entrada") == 0 && arquivo_entrada == NULL) {
             arquivo_entrada = valor;
         }
         else if(strcmp(opcao, "--saida") == 0 && arquivo_saida == NULL) {
@@ -193,8 +198,13 @@ int main(int argc, char **argv) {
     struct Entrada entradas[CONSOLE_ENTRADA_MAX];
     size_t quantidade_entradas;
     if(!le_entradas(arquivo_entrada, limite, entradas, &quantidade_entradas)) return 1;
-    if(mesmo_arquivo(arquivo_saida, programa) || mesmo_arquivo(arquivo_saida, arquivo_entrada)) {
-        fprintf(stderr, "saida deve ser um arquivo diferente do programa e do roteiro\n");
+    if(mesmo_arquivo(arquivo_saida, programa) || mesmo_arquivo(arquivo_saida, arquivo_entrada) ||
+       mesmo_arquivo(arquivo_saida, arquivo_disco)) {
+        fprintf(stderr, "saida deve ser um arquivo diferente do programa, do roteiro e do disco\n");
+        return 1;
+    }
+    if(mesmo_arquivo(arquivo_disco, programa) || mesmo_arquivo(arquivo_disco, arquivo_entrada)) {
+        fprintf(stderr, "imagem de disco deve ser diferente do programa e do roteiro\n");
         return 1;
     }
 
@@ -213,6 +223,21 @@ int main(int argc, char **argv) {
     if(!obj_carrega(programa, mem, &simbolos, erro, sizeof(erro))) {
         fprintf(stderr, "erro ao carregar '%s': %s\n", programa, erro);
         goto fim;
+    }
+
+    if(arquivo_disco != NULL) {
+        // o simulador também aceita discos vazios. aqui exigimos uma imagem existente para o teste.
+        FILE *imagem = fopen(arquivo_disco, "rb");
+        if(imagem == NULL) {
+            fprintf(stderr, "erro ao abrir disco '%s': %s\n", arquivo_disco, strerror(errno));
+            goto fim;
+        }
+        fclose(imagem);
+        if(!disp_monta_disco(disp, 0, arquivo_disco, erro, sizeof(erro))) {
+            fprintf(stderr, "erro ao montar disco '%s': %s\n", arquivo_disco, erro);
+            goto fim;
+        }
+        fprintf(stderr, "disco=%s\n", arquivo_disco);
     }
 
     saida = arquivo_saida == NULL ? stdout : fopen(arquivo_saida, "wb");

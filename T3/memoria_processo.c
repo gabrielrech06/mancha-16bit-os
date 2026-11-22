@@ -4,9 +4,6 @@
 #include "quadros.h"
 
 #define PRIMEIRA_PAGINA_DADOS 128     // a página virtual 0 de dados fica na segunda metade da tabela
-#define PAGINA_SO_LEITURA 0x4000      // tipo 1 nos dois bits mais altos, bit de acesso inicialmente zerado
-#define PAGINA_MODIFICAVEL 0xC000     // tipo 3 nos dois bits mais altos, bit de acesso inicialmente zerado
-#define MASCARA_TIPO_PAGINA 0xC000
 #define MASCARA_NUMERO_QUADRO 0x1FFF  // os 13 bits inferiores da entrada guardam o número do quadro
 #define SR_USUARIO_PAGINADO 0x4000    // P=1 e S=I=D=0
 
@@ -45,7 +42,7 @@ void memoria_libera_processo(int *tabela, int paginas_codigo) {
     memoria_libera_pagina(&tabela[PRIMEIRA_PAGINA_DADOS]);
 }
 
-int memoria_carrega_pagina_codigo(int id_programa, int pagina, int *tabela) {
+int memoria_carrega_pagina_codigo(int id_programa, int pid, int pagina, int *tabela, int *preservada) {
     if(id_programa < 0 || id_programa >= NUM_PROGRAMAS) return -1;
     if(pagina < 0 || pagina >= PRIMEIRA_PAGINA_DADOS) return -1;
     if(pagina >= catalogo[id_programa].paginas_codigo) return -1;
@@ -58,7 +55,7 @@ int memoria_carrega_pagina_codigo(int id_programa, int pagina, int *tabela) {
     int trilha = trilha_linear % TRILHAS_POR_FACE;
     int setor = setor_linear % SETORES_POR_TRILHA;
 
-    int quadro_codigo = quadros_reserva();
+    int quadro_codigo = quadros_reserva(pid, &tabela[pagina], SEM_SETOR_TROCA, preservada);
     if(quadro_codigo == -1) return -1;
 
     // a tabela só deve apontar para o quadro depois que o disco terminar de preencher a página
@@ -71,15 +68,32 @@ int memoria_carrega_pagina_codigo(int id_programa, int pagina, int *tabela) {
     return 0;
 }
 
-int memoria_prepara_processo(int id_programa, int *tabela, int *contexto) {
+int memoria_restaura_dados(int pid, int setor_troca, int *tabela) {
+    int *entrada = &tabela[PRIMEIRA_PAGINA_DADOS];
+    if((*entrada & MASCARA_TIPO_PAGINA) != 0) return 0;
+
+    // se os dados de um processo pronto estão ausentes, já existe uma cópia no seu setor de troca
+    int quadro = quadros_reserva(pid, entrada, setor_troca, 0);
+    if(quadro == -1) return -1;
+    if(disco_le_troca(setor_troca, quadro) != 0) {
+        quadros_libera(quadro);
+        return -1;
+    }
+
+    // a cópia recém-lida é igual à do disco, a CPU muda para tipo 3 na primeira escrita
+    *entrada = PAGINA_LIMPA | quadro;
+    return 0;
+}
+
+int memoria_prepara_processo(int id_programa, int pid, int setor_troca, int *tabela, int *contexto) {
     if(id_programa < 0 || id_programa >= NUM_PROGRAMAS) return -1;
 
     int paginas_codigo = catalogo[id_programa].paginas_codigo;
     if(paginas_codigo < 1 || paginas_codigo > PRIMEIRA_PAGINA_DADOS) return -1;
 
-    // a tabela já está vazia, seja pela inicialização ou pela liberação do processo anterior.
-    // cada entrada de código só é preenchida quando a busca dessa página causa uma interrupção 5.
-    int quadro_dados = quadros_reserva();
+    // a tabela já está vazia, seja pela inicialização ou pela liberação do processo anterior
+    // cada entrada de código só é preenchida quando a busca dessa página causa uma interrupção 5
+    int quadro_dados = quadros_reserva(pid, &tabela[PRIMEIRA_PAGINA_DADOS], setor_troca, 0);
     if(quadro_dados == -1) return -1;
 
     // limpa a área de dados e pilha antes de entregar a página ao processo, uma palavra de cada vez
@@ -87,6 +101,7 @@ int memoria_prepara_processo(int id_programa, int *tabela, int *contexto) {
     for(int i = 0; i < TAM_QUADRO / sizeof(int); i++) {
         dados[i] = 0;
     }
+    // os dados zerados ainda não foram gravados no setor, que pode ter sobras de um processo anterior
     tabela[PRIMEIRA_PAGINA_DADOS] = PAGINA_MODIFICAVEL | quadro_dados;
 
     // preenche o contexto na ordem que o `rete` vai desempilhar os registradores

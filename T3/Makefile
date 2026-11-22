@@ -60,10 +60,13 @@ executar: all
 	cp $(BUILD)/disco.img $(BUILD)/disco-execucao.img
 	$(SIMULADOR) $(BUILD)/t3.mob -D $(BUILD)/disco-execucao.img
 
+comparar:
+	bash testes/rodar_comparacao.sh
+
 clean:
 	rm -f $(addsuffix .asm,$(MODULOS_USUARIO)) $(addsuffix .mob,$(MODULOS_USUARIO)) \
 	      $(addsuffix .bin,$(MODULOS_USUARIO)) $(ASM_KERNEL) $(BUILD)/t3.mob \
 	      $(BUILD)/disco.img $(BUILD)/disco-execucao.img
 
 .SECONDARY: $(addsuffix .asm,$(MODULOS_USUARIO)) $(addsuffix .mob,$(MODULOS_USUARIO))
-.PHONY: all executar clean
+.PHONY: all executar comparar clean

@@ -5,7 +5,7 @@
 #include "quadros.h"
 
 // constantes
-#define MAX_PROCESSOS 16
+#define MAX_PROCESSOS 16 // cada posição tem um setor de troca, em uma trilha de 18 setores da face 1
 #define DISPONIVEL 0
 #define PRONTO 1
 #define BLOQUEADO 2
@@ -37,6 +37,7 @@ struct MetricasProcesso {
     int pid;        // identifica a quem pertence este registro
     int terminou;   // indica se o processo já morreu
     int preempcoes; // número de preempcoes que esse processo sofreu
+    int faltas_atendidas; // quantas faltas de código terminaram com a página carregada
     struct Tempo criacao; // instante da criação
     struct Tempo termino; // instante da morte, válido quando terminou == 1
     int entradas_estado[NUM_ESTADOS];       // quantas vezes entrou em cada estado
@@ -93,6 +94,7 @@ struct MetricasProcesso metricas_processos[MAX_REGISTROS];
 int quantidade_registros = 0; // quantidade de registros ocupados no histórico
 
 int so_cria_processo(int id_programa);
+int so_mata_processo(int pid);
 int so_escalona();
 int so_tem_processos_vivos();
 
@@ -332,6 +334,10 @@ void so_muda_estado(int indice, int novo_estado) {
 
     processos[indice].estado = novo_estado;
 
+    // quem perde a CPU pode ter os dados substituídos, quem entra precisa da pilha residente
+    if(estado_anterior == EXECUTANDO) quadros_protege_dados(0);
+    if(novo_estado == EXECUTANDO) quadros_protege_dados(processos[indice].pid);
+
     // ficou PRONTO, então entra no final da fila
     if(novo_estado == PRONTO) {
         so_fila_insere(indice);
@@ -441,14 +447,26 @@ int so_escolhe_pronto() {
 int so_escalona() {
     if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO) return processo_atual;
 
-    processo_atual = so_escolhe_pronto();
-    if(processo_atual == -1) return -1;
+    while(!so_encerrado) {
+        processo_atual = so_escolhe_pronto();
+        if(processo_atual == -1) return -1;
 
-    // a mudança do estado tira o escolhido da fila de prontos, mesmo quando ele não estava na primeira posição
-    so_muda_estado(processo_atual, EXECUTANDO);
-    quantum_restante = QUANTUM;
+        struct Processo *p = &processos[processo_atual];
+        // o índice da tabela identifica o setor de troca. o processo só executa depois de recuperar os dados
+        if(memoria_restaura_dados(p->pid, processo_atual, p->tabela_paginas) == 0) {
+            so_muda_estado(processo_atual, EXECUTANDO);
+            quantum_restante = QUANTUM;
+            return processo_atual;
+        }
 
-    return processo_atual;
+        console_imprime("T3: falha ao restaurar dados pid=");
+        console_imprime_int(p->pid);
+        console_escreve('\n');
+        so_mata_processo(p->pid); // tira o processo da fila e tenta o próximo
+    }
+
+    processo_atual = -1;
+    return -1;
 }
 
 // retorna se ainda tem processos vivos (PRONTO, BLOQUEADO ou EXECUTANDO).
@@ -473,6 +491,7 @@ int so_metricas_cria(int pid) {
     m->pid = pid;
     m->terminou = 0;
     m->preempcoes = 0;
+    m->faltas_atendidas = 0;
     m->aguardando_resposta = 0;
     m->quantidade_respostas = 0;
 
@@ -508,7 +527,7 @@ int so_cria_processo(int id_programa) {
 
     struct Processo *p = &processos[pos_disp];
     // se não puder montar a memória inicial, deixa a entrada DISPONIVEL e não consome um PID
-    int paginas_codigo = memoria_prepara_processo(id_programa, p->tabela_paginas, p->quadro);
+    int paginas_codigo = memoria_prepara_processo(id_programa, proximo_pid, pos_disp, p->tabela_paginas, p->quadro);
     if(paginas_codigo == -1) return -1;
 
     // tem espaço no histórico, conferido antes de preparar a memória com interrupções desabilitadas
@@ -658,9 +677,14 @@ int so_pagina_ausente(int *quadro_temp, int busca_codigo, int endereco, int ip_i
     if(busca_codigo && processo_atual != -1 && (quadro_temp[8] & SR_SUPERVISOR) == 0) {
         struct Processo *p = &processos[processo_atual];
         int pagina = (endereco >> 9) & 0x7F; // os 7 bits mais altos do endereço virtual
+        int pagina_inicio = (ip_inicio >> 9) & 0x7F;
+        int *preservada = &p->tabela_paginas[pagina_inicio]; // protege o opcode se a instrução cruzar a borda da página
 
-        if(pagina < p->paginas_codigo && memoria_carrega_pagina_codigo(p->id_programa, pagina, p->tabela_paginas) == 0) {
+        if(pagina < p->paginas_codigo &&
+           memoria_carrega_pagina_codigo(p->id_programa, p->pid, pagina, p->tabela_paginas, preservada) == 0) {
             so_conta_interrupcao(INT_PAGINA_AUSENTE);
+            // o vetor 5 também conta erros. no histórico, só entra a falta que conseguimos resolver.
+            metricas_processos[p->indice_metricas].faltas_atendidas++;
             // se faltou uma palavra extra, recomeça pelo opcode e busca a instrução inteira de novo
             quadro_temp[7] = ip_inicio;
             return 1; // retoma o mesmo processo com a tabela agora atualizada
@@ -775,6 +799,7 @@ int so_console_e_escalona(int *quadro_temp) {
 int so_relogio_e_escalona(int *quadro_temp) {
     so_conta_interrupcao(INT_RELOGIO);
     salva_quadro(quadro_temp); // preserva o contexto, se tava ocioso, não copia
+    quadros_envelhece(); // registra os acessos desde o último tique antes de escalonar outro processo
 
     // só desconta quantum quando existe um processo executando
     if(processo_atual != -1 && processos[processo_atual].estado == EXECUTANDO) quantum_restante--;
@@ -853,6 +878,7 @@ void so_imprime_processo(struct MetricasProcesso *m) {
     }
 
     so_imprime_contador("\n  preempcoes=", m->preempcoes);
+    so_imprime_contador(" faltas_atendidas=", m->faltas_atendidas);
     console_imprime("\n");
     so_imprime_estado(m, PRONTO, "  pronto");
     so_imprime_estado(m, BLOQUEADO, "  bloqueado");
@@ -876,6 +902,12 @@ void so_imprime_processo(struct MetricasProcesso *m) {
 void so_metricas_imprime() {
     if(!so_encerrado) return;
 
+    // soma pelo histórico para incluir também os processos que já devolveram a entrada da tabela
+    int total_faltas_atendidas = 0;
+    for(int i = 0; i < quantidade_registros; i++) {
+        total_faltas_atendidas = total_faltas_atendidas + metricas_processos[i].faltas_atendidas;
+    }
+
     console_imprime("\n=============== METRICAS DO SO ===============\n");
     console_imprime("escalonador=");
     if(ESCALONADOR == ESCALONADOR_ROUND_ROBIN) console_imprime("round-robin");
@@ -883,9 +915,13 @@ void so_metricas_imprime() {
 
     so_imprime_contador(" quantum=", QUANTUM);
     so_imprime_contador(" intervalo=", relogio_intervalo());
+    console_imprime("\nsubstituicao=");
+    console_imprime(quadros_nome_substituicao());
+    so_imprime_contador(" quadros_usuario=", quadros_capacidade_usuario());
     console_imprime("\ntempos em instrucoes; media de resposta truncada\n");
     so_imprime_contador("processos_criados=", total_processos_criados);
     so_imprime_contador(" preempcoes=", total_preempcoes);
+    so_imprime_contador(" faltas_atendidas=", total_faltas_atendidas);
     so_imprime_duracao("\ntempo_total=", &tempo_total);
     so_imprime_duracao(" tempo_ocioso=", &tempo_ocioso);
 
