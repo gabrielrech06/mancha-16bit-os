@@ -55,7 +55,8 @@ struct Processo {
     int estado;             // estado atual da entrada na tabela (DISPONIVEL, PRONTO, BLOQUEADO ou EXECUTANDO)
     int quadro[16];         // guarda as palavras que `rete` restaura (r0-ip, depois sr-dl. o sp fica em quadro[6], ip quadro[7])
     int tabela_paginas[ENTRADAS_TABELA_PAGINAS]; // o `pt` aponta para essa tabela na memória do kernel
-    int paginas_codigo;     // quantidade de páginas de código desse programa, usada ao liberar os quadros
+    int id_programa;        // identifica no catálogo de qual setor começa o binário desse processo
+    int paginas_codigo;     // tamanho do código, usado para validar faltas e liberar as páginas presentes
     int prioridade;         // valor na escala de 1000. quanto menor, maior a prioridade para executar
     int motivo_bloqueio;    // motivo do bloqueio, logo, o que o processo precisa para voltar a PRONTO
     int pid_esperando;      // PID do processo que está se esperando a morte
@@ -494,7 +495,7 @@ int so_metricas_cria(int pid) {
     return indice;
 }
 
-// cria um processo a partir do ID do programa no disco. só coloca na fila quando a memória estiver pronta.
+// cria um processo a partir do ID do programa no disco. só coloca na fila após preparar os dados e o contexto.
 // retorna o PID do novo processo ou -1 se a criação falhar.
 int so_cria_processo(int id_programa) {
     int pos_disp;
@@ -506,12 +507,13 @@ int so_cria_processo(int id_programa) {
     if(pos_disp == MAX_PROCESSOS || quantidade_registros >= MAX_REGISTROS) return -1;
 
     struct Processo *p = &processos[pos_disp];
-    // uma criação que falha deixa a entrada DISPONIVEL, com os quadros devolvidos e sem consumir um PID.
+    // se não puder montar a memória inicial, deixa a entrada DISPONIVEL e não consome um PID
     int paginas_codigo = memoria_prepara_processo(id_programa, p->tabela_paginas, p->quadro);
     if(paginas_codigo == -1) return -1;
 
-    // tem espaço no histórico, conferido antes do carregamento com interrupções desabilitadas.
+    // tem espaço no histórico, conferido antes de preparar a memória com interrupções desabilitadas
     p->indice_metricas = so_metricas_cria(proximo_pid);
+    p->id_programa = id_programa;
     p->paginas_codigo = paginas_codigo;
     p->pid = proximo_pid;
     proximo_pid = proximo_pid + 1;
@@ -621,7 +623,7 @@ int so_mata_e_escalona(int pid, int *quadro_temp) {
     return 2;
 }
 
-// na parte I, toda falta de página de um processo é um erro: o código e os dados já foram carregados.
+// diagnostica uma exceção que não pode ser resolvida e segue o caminho de morte do processo.
 // usa os mesmos retornos da morte de um processo, -1 indica falha do próprio SO.
 int so_excecao_e_escalona(int vetor, int *quadro_temp) {
     so_conta_interrupcao(vetor);
@@ -640,7 +642,7 @@ int so_excecao_e_escalona(int vetor, int *quadro_temp) {
         console_imprime(" pid=");
         console_imprime_int(pid);
     }
-    
+
     // numa falta de dados, o ip salvo já foi avançado durante a busca da instrução
     console_imprime(" ip salvo=0x");
     console_imprime_hex(quadro_temp[7]);
@@ -648,6 +650,25 @@ int so_excecao_e_escalona(int vetor, int *quadro_temp) {
 
     if(falha_so) return -1;
     return so_mata_e_escalona(pid, quadro_temp);
+}
+
+// só uma falta na busca de código pode ser atendida, dados e pilha já tem seu espaço fixo.
+// a ponte lê a origem, o endereço faltante e o início da instrução dos registradores do vetor 5.
+int so_pagina_ausente(int *quadro_temp, int busca_codigo, int endereco, int ip_inicio) {
+    if(busca_codigo && processo_atual != -1 && (quadro_temp[8] & SR_SUPERVISOR) == 0) {
+        struct Processo *p = &processos[processo_atual];
+        int pagina = (endereco >> 9) & 0x7F; // os 7 bits mais altos do endereço virtual
+
+        if(pagina < p->paginas_codigo && memoria_carrega_pagina_codigo(p->id_programa, pagina, p->tabela_paginas) == 0) {
+            so_conta_interrupcao(INT_PAGINA_AUSENTE);
+            // se faltou uma palavra extra, recomeça pelo opcode e busca a instrução inteira de novo
+            quadro_temp[7] = ip_inicio;
+            return 1; // retoma o mesmo processo com a tabela agora atualizada
+        }
+    }
+
+    // inclui faltas de dados, código fora do binário e falhas na alocação ou na leitura do disco
+    return so_excecao_e_escalona(INT_PAGINA_AUSENTE, quadro_temp);
 }
 
 // realiza a leitura ou bloqueia o processo por falta de entrada.

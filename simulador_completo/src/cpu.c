@@ -7,6 +7,7 @@
 struct cpu {
   uint16_t r[8]; // r0-r4, bp, sp, ip
   uint16_t s[8]; // sr, s1-s3, cs, cl, ds, dl (ou pt no lugar de cs, com paginação)
+  uint16_t inicio_instrucao; // ip antes de buscar o opcode e a eventual palavra extra
   bool parada;
   long n_instrucoes;
   mem_t *mem;
@@ -92,6 +93,7 @@ uint32_t cpu_traduz_exibicao(cpu_t *cpu, uint16_t virt, bool dados)
 
 // forward
 static void cpu_interrompe(cpu_t *cpu, int numero);
+static void cpu_entra_interrupcao(cpu_t *cpu, int numero, bool falta_codigo, uint16_t endereco_falta);
 
 // Traduz os dois bytes de uma palavra antes do acesso. O segundo byte de
 // uma palavra no fim da página pode estar em outro quadro ou não ter permissão.
@@ -100,13 +102,14 @@ static bool traduz_acesso(cpu_t *cpu, uint16_t virt, bool dados, bool escrita,
                           uint32_t *primeiro, uint32_t *segundo)
 {
   trad_t t = traduz(cpu, virt, dados, escrita);
-  if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
+  if (!t.ok) { cpu_entra_interrupcao(cpu, t.causa, !dados, virt); return false; }
   *primeiro = t.endereco;
   if (segundo != NULL) {
     *segundo = t.endereco + 1;
     if (cpu_bit(cpu, SR_P) && (virt & 0x1FF) == 0x1FF) {
-      t = traduz(cpu, (uint16_t)(virt + 1), dados, escrita);
-      if (!t.ok) { cpu_interrompe(cpu, t.causa); return false; }
+      uint16_t proximo = (uint16_t)(virt + 1);
+      t = traduz(cpu, proximo, dados, escrita);
+      if (!t.ok) { cpu_entra_interrupcao(cpu, t.causa, !dados, proximo); return false; }
       *segundo = t.endereco;
     }
   }
@@ -352,7 +355,7 @@ static const char *nome_interrupcao(int n)
   }
 }
 
-static void cpu_interrompe(cpu_t *cpu, int numero)
+static void cpu_entra_interrupcao(cpu_t *cpu, int numero, bool falta_codigo, uint16_t endereco_falta)
 {
   numero &= 0xF;
   uint32_t end_frame = (uint32_t)numero * 8;
@@ -392,7 +395,21 @@ static void cpu_interrompe(cpu_t *cpu, int numero)
   for (int i = 0; i < 16; i++)
     if (!empilha_dado(cpu, ordem[i])) break;
 
+  // Convenção do simulador para o vetor 5. O contexto acima preserva os registradores originais.
+  // Só uma falta real de busca recebe r0=1, com o byte que faltou em r1 e o início da instrução em r2.
+  // Falta de dados e trap 5 recebem zero, sem expor endereço de operando ao SO.
+  if (numero == 5) {
+    cpu->r[0] = falta_codigo ? 1 : 0;
+    cpu->r[1] = falta_codigo ? endereco_falta : 0;
+    cpu->r[2] = falta_codigo ? cpu->inicio_instrucao : 0;
+  }
+
   snprintf(cpu->ultimo_evento, sizeof(cpu->ultimo_evento), "%s", nome_interrupcao(numero));
+}
+
+static void cpu_interrompe(cpu_t *cpu, int numero)
+{
+  cpu_entra_interrupcao(cpu, numero, false, 0);
 }
 
 static void retorna_excecao(cpu_t *cpu)
@@ -617,6 +634,7 @@ void cpu_executa_1(cpu_t *cpu)
     }
   }
 
+  cpu->inicio_instrucao = cpu->r[7];
   uint16_t palavra;
   if (!le_instrucao_palavra(cpu, &palavra)) goto fim;
 

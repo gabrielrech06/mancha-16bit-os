@@ -1,7 +1,7 @@
 ; essas rotinas fazem parte do módulo de usuário, com os números seguindo a lógica do T2
         .equ    SO_LE = 0                ; chamada de leitura no console
         .equ    SO_ESCREVE = 1           ; chamada de escrita no console
-        .equ    SO_CRIA_PROC = 2         ; chamada para carregar um programa do disco
+        .equ    SO_CRIA_PROC = 2         ; chamada para criar um processo a partir do catálogo
         .equ    SO_MATA_PROC = 3         ; chamada para encerrar um processo
         .equ    SO_ESPERA_PROC = 4       ; chamada para esperar a morte de um processo
 
@@ -32,7 +32,7 @@ _f_cria_processo:
         ld      bp, sp                    ; fixa a base para acessar o argumento
         ld      r1, (bp+4)                ; primeiro argumento do C: ID do catálogo de programas
         ld      r0, SO_CRIA_PROC          ; número da chamada de sistema
-        trap    7                         ; o kernel carrega o programa e devolve o PID ou -1
+        trap    7                         ; o kernel prepara o novo processo e devolve o PID ou -1
         ld      sp, bp                    ; volta ao topo da pilha desta função
         pop     bp                        ; recupera o bp do chamador
         ret                               ; volta ao C com o resultado em r0

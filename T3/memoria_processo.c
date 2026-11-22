@@ -38,46 +38,49 @@ void memoria_libera_pagina(int *entrada) {
 }
 
 void memoria_libera_processo(int *tabela, int paginas_codigo) {
-    // passa só pelas posições que podiam ter sido mapeadas, inclusive se a criação falhou no meio.
+    // percorre as páginas do binário, liberando só as que chegaram a ser carregadas.
     for(int i = 0; i < paginas_codigo; i++) {
         memoria_libera_pagina(&tabela[i]);
     }
     memoria_libera_pagina(&tabela[PRIMEIRA_PAGINA_DADOS]);
 }
 
+int memoria_carrega_pagina_codigo(int id_programa, int pagina, int *tabela) {
+    if(id_programa < 0 || id_programa >= NUM_PROGRAMAS) return -1;
+    if(pagina < 0 || pagina >= PRIMEIRA_PAGINA_DADOS) return -1;
+    if(pagina >= catalogo[id_programa].paginas_codigo) return -1;
+    if((tabela[pagina] & MASCARA_TIPO_PAGINA) != 0) return -1;
+
+    // cada página de código corresponde a um setor, contando a partir do início do binário
+    int setor_linear = catalogo[id_programa].primeiro_setor + pagina;
+    int trilha_linear = setor_linear / SETORES_POR_TRILHA;
+    int face = trilha_linear / TRILHAS_POR_FACE;
+    int trilha = trilha_linear % TRILHAS_POR_FACE;
+    int setor = setor_linear % SETORES_POR_TRILHA;
+
+    int quadro_codigo = quadros_reserva();
+    if(quadro_codigo == -1) return -1;
+
+    // a tabela só deve apontar para o quadro depois que o disco terminar de preencher a página
+    if(disco_le_quadro(face, trilha, setor, quadro_codigo) != 0) {
+        quadros_libera(quadro_codigo);
+        return -1;
+    }
+
+    tabela[pagina] = PAGINA_SO_LEITURA | quadro_codigo;
+    return 0;
+}
+
 int memoria_prepara_processo(int id_programa, int *tabela, int *contexto) {
     if(id_programa < 0 || id_programa >= NUM_PROGRAMAS) return -1;
 
     int paginas_codigo = catalogo[id_programa].paginas_codigo;
-    int primeiro_setor = catalogo[id_programa].primeiro_setor;
     if(paginas_codigo < 1 || paginas_codigo > PRIMEIRA_PAGINA_DADOS) return -1;
 
-    // uma página de código por setor, cada uma no quadro físico escolhido pelo SO
-    for(int pagina = 0; pagina < paginas_codigo; pagina++) {
-        int quadro_codigo = quadros_reserva();
-        if(quadro_codigo == -1) {
-            memoria_libera_processo(tabela, paginas_codigo);
-            return -1;
-        }
-
-        // guarda o quadro na tabela antes da leitura para que a limpeza também o encontre se o disco falhar
-        tabela[pagina] = PAGINA_SO_LEITURA | quadro_codigo;
-        int setor_linear = primeiro_setor + pagina;
-        int trilha_linear = setor_linear / SETORES_POR_TRILHA;
-        int face = trilha_linear / TRILHAS_POR_FACE;
-        int trilha = trilha_linear % TRILHAS_POR_FACE;
-        int setor = setor_linear % SETORES_POR_TRILHA;
-        if(disco_le_quadro(face, trilha, setor, quadro_codigo) != 0) {
-            memoria_libera_processo(tabela, paginas_codigo);
-            return -1;
-        }
-    }
-
+    // a tabela já está vazia, seja pela inicialização ou pela liberação do processo anterior.
+    // cada entrada de código só é preenchida quando a busca dessa página causa uma interrupção 5.
     int quadro_dados = quadros_reserva();
-    if(quadro_dados == -1) {
-        memoria_libera_processo(tabela, paginas_codigo);
-        return -1;
-    }
+    if(quadro_dados == -1) return -1;
 
     // limpa a área de dados e pilha antes de entregar a página ao processo, uma palavra de cada vez
     int *dados = (int *)(quadro_dados * TAM_QUADRO);

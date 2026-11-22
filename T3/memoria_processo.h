@@ -6,7 +6,10 @@
 // registra em quais setores estão os programas que vem na imagem de disco.
 void memoria_inicializa_catalogo();
 
-// recebe uma tabela de páginas vazia. devolve a quantidade de páginas de código ou -1 em caso de erro.
+// carrega uma página de código ausente. retorna 0 se mapeou ou -1 se falhou.
+int memoria_carrega_pagina_codigo(int id_programa, int pagina, int *tabela);
+
+// recebe uma tabela vazia e mapeia só dados e pilha. retorna o tamanho do código em páginas ou -1.
 int memoria_prepara_processo(int id_programa, int *tabela, int *contexto);
 
 // devolve os quadros mapeados e apaga as entradas usadas na tabela de páginas do processo.

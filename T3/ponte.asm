@@ -113,17 +113,27 @@ preparo_init_falhou:
 ; a CPU entra direto pelo vetor. sp já aponta para o contexto salvo.
 trata_protecao:
         ld      r0, 1                     ; identifica o vetor de proteção
-        jmp     trata_excecao            ; segue pelo caminho compartilhado com a falta de página
-trata_pagina_ausente:
-        ld      r0, 5                     ; identifica o vetor de página ausente
-trata_excecao:
         ld      r1, sp                    ; pega o endereço do contexto antes de empilhar os argumentos
         push    r1                        ; segundo argumento do C: quadro temporário
         push    r0                        ; primeiro argumento do C: número do vetor
-        call    _f_so_excecao_e_escalona ; registra a falha e mata o processo, se era de usuário
+        call    _f_so_excecao_e_escalona ; diagnostica a violação e mata o processo de usuário
         add     sp, 4                     ; descarta os dois argumentos da pilha de interrupções
-        cmp     r0, 1                     ; há contexto de outro processo no lugar do que falhou
-        jmpc    eq, retoma_processo       ; executa o próximo processo usando rete
+        jmp     retorno_excecao          ; usa a decisão do kernel para retomar ou encerrar
+
+; vetor 5 no simulador: r0 indica falta de busca, r1 é o byte de código ausente e r2 é o ip inicial.
+; o quadro no sp ainda guarda os registradores que o processo tinha antes da falta.
+trata_pagina_ausente:
+        ld      r3, sp                    ; guarda o endereço do contexto antes dos push
+        push    r2                        ; quarto argumento do C: início da instrução que será repetida
+        push    r1                        ; terceiro argumento: endereço virtual que faltou na busca
+        push    r0                        ; segundo argumento: indica se a falta veio da busca de código
+        push    r3                        ; primeiro argumento: endereço do quadro temporário
+        call    _f_so_pagina_ausente     ; tenta carregar a página ou trata a exceção como fatal
+        add     sp, 8                     ; retira os 4 argumentos e deixa o contexto no topo
+
+retorno_excecao:
+        cmp     r0, 1                     ; contexto pronto, do mesmo processo ou de outro escalonado
+        jmpc    eq, retoma_processo       ; restaura o contexto escolhido usando rete
         cmp     r0, 2                     ; todos os processos vivos estão bloqueados
         jmpc    eq, sem_pronto            ; aguarda uma interrupção que possa desbloquear alguém
         cmp     r0, 3                     ; o processo que falhou era o init
