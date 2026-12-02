@@ -182,3 +182,132 @@ O LRU por envelhecimento reduziu faltas e tempo com 4 e 5 quadros.
 Com 3 quadros, o FIFO teve menos faltas e terminou antes. A contagem de
 faltas mostra o efeito das escolhas de substituição, enquanto o tempo em
 instruções inclui também o custo de manter cada política.
+
+## 7. Teste complementar com mais de um processo
+
+### 7.1. Motivação e metodologia
+
+Depois da apresentação, fiz um teste com 5 filhos executando a mesma
+carga. A ideia foi conferir se cada filho mantém seus dados e seu contexto
+quando a CPU alterna entre os processos e quando tem pouco espaço na memória.
+
+O `init` cria 5 instâncias do mesmo executável e espera todos terminarem.
+O executor envia as letras de `A` a `E` juntas pelo console no passo 600.000,
+quando os filhos já estão bloqueados na leitura. O SO entrega as letras
+na ordem da tabela de processos.
+
+| Filho | PID | Soma inicial | Marca | Soma final |
+|---|---:|---:|---|---:|
+| A | 2 | 1.000 | `0x1234` | 1.072 |
+| B | 3 | 3.000 | `0x2345` | 3.072 |
+| C | 4 | 5.000 | `0x3456` | 5.072 |
+| D | 5 | 7.000 | `0x4567` | 7.072 |
+| E | 6 | 9.000 | `0x5678` | 9.072 |
+
+Cada filho tem uma página de controle e usa as 4 rotinas de cálculo
+do teste original, uma por página. São 6 rodadas de `A, B, A, C, A, D`.
+O filho confere o retorno de cada chamada e mantém o identificador, a
+soma, a marca e a contagem de rodadas na pilha de usuário e nos
+registradores. No fim de cada rodada, compara as duas cópias. O Assembly
+usa o índice da letra para calcular a soma inicial e a marca, e soma 72
+ao valor inicial para conferir o resultado final. O script confere na
+montagem que o controlador e as rotinas de chamadas de sistema cabem na
+primeira página.
+
+Para evitar que a preempção misture os caracteres dos marcadores, cada
+filho de B a E espera o PID anterior terminar antes de imprimir. A espera
+ocorre depois das 6 rodadas, então os cinco filhos disputam a CPU durante
+a carga. Depois da espera, o filho reconfere as variáveis da pilha e os
+registradores antes de anunciar o resultado e terminar.
+
+Mantive o escalonador por prioridade, o quantum de 4 interrupções e o
+intervalo de 20.000 instruções. Testei cada política com todos os quadros
+disponíveis (33), com 16 e com 3, para comparar três níveis de pressão de
+memória. O catálogo, a política e o limite são
+configurados em cópias temporárias e cada rodada começa com uma imagem
+nova do disco. Para reproduzir, rode na raiz do repositório.
+
+```bash
+bash T3/testes2/testar_t3_multiprocesso.sh
+```
+
+### 7.2. Pilhas e troca de contexto
+
+- A **pilha virtual de usuário** pertence ao processo. É onde ficam as
+  variáveis locais e endereços de retorno das chamadas. Os filhos usam
+  os mesmos endereços virtuais, mapeados pelas suas próprias tabelas de
+  páginas. A página de dados e pilha pode sair para o disco enquanto seu
+  dono está fora da CPU.
+- O **contexto persistente no PCB** fica no campo `quadro` da tabela de
+  processos. São 16 palavras que incluem os registradores gerais, `bp`,
+  `sp`, `ip`, `sr` e `pt`. O `pt` identifica a tabela de páginas que
+  deve ser reativada junto com esse contexto.
+- A **`pilha_sistema`** é compartilhada pelos atendimentos. O vetor define
+  seu topo e a CPU empilha o quadro da interrupção em `pilha_sistema - 32`.
+  Esse espaço volta a ser usado na próxima interrupção.
+- A **`pilha_nucleo`** é a pilha separada que o SO usa na inicialização,
+  na ociosidade e no encerramento.
+
+Na troca de contexto, `salva_quadro()` copia o quadro temporário para
+o PCB do processo interrompido. Depois da escolha do próximo processo,
+`restaura_quadro()` copia o quadro do escolhido de volta para o mesmo
+espaço na `pilha_sistema`. A ponte ajusta o `sp` para esse quadro e executa
+`rete`, que restaura os registradores. É a sequência descrita na seção
+sobre escalonamento da BIOS na documentação.
+
+A `pilha_sistema` é utilizada apenas durante o atendimento das interrupções. 
+As informações temporárias utilizadas pelas funções do kernel não precisam permanecer 
+nessa pilha após o retorno da interrupção, enquanto o contexto de cada processo é preservado 
+em seu PCB. As interrupções externas ficam desabilitadas durante o atendimento, evitando 
+que outra interrupção externa reutilize a mesma pilha enquanto ela ainda está sendo utilizada.
+
+### 7.3. Resultados
+
+Nas 6 execuções, o console imprimiu os marcadores de `A OK` a `E OK`, em
+ordem, e os 6 processos terminaram sem exceções inesperadas. O verificador
+exige os campos obrigatórios das métricas e um registro por PID. Cada
+filho sofreu preempções, voltou a executar e teve faltas atendidas. Os
+totais batem com a soma por processo, e o total de faltas também bate com
+o contador do vetor 5. As listas da tabela seguem a ordem de A a E.
+
+| Política | Quadros | Preempções A-E | Faltas atendidas A-E | Faltas totais | Tempo total |
+|---|---:|---|---|---:|---:|
+| FIFO | 33 | 12 / 11 / 11 / 12 / 12 | 5 / 5 / 5 / 5 / 5 | 26 | 5.324.278 |
+| LRU | 33 | 14 / 14 / 14 / 14 / 14 | 5 / 5 / 5 / 5 / 5 | 26 | 6.212.903 |
+| FIFO | 16 | 18 / 17 / 17 / 19 / 18 | 54 / 53 / 53 / 58 / 53 | 273 | 7.757.764 |
+| LRU | 16 | 26 / 25 / 26 / 26 / 26 | 83 / 82 / 82 / 85 / 82 | 416 | 10.967.068 |
+| FIFO | 3 | 19 / 19 / 19 / 19 / 20 | 76 / 76 / 76 / 77 / 76 | 388 | 8.406.406 |
+| LRU | 3 | 22 / 22 / 22 / 22 / 21 | 96 / 96 / 96 / 96 / 96 | 485 | 9.466.621 |
+
+Com 33 quadros, as 26 faltas foram as primeiras cargas, uma do `init`
+e cinco de cada filho. As posições verificadas no swap ficaram zeradas.
+Com 16 quadros, o verificador aceita a marca do filho ou zero, pois sua
+página de dados pode ficar na RAM. Com 3, exige as cinco marcas. Nas
+rodadas com 16 e com 3 quadros, encontrei as marcas dos cinco filhos nos
+respectivos setores, o que confirma que as páginas de dados e pilha
+foram gravadas no disco.
+
+Com 16 e 3 quadros, o FIFO teve menos faltas e terminou em menos instruções
+que o LRU por envelhecimento. Ao reduzir de 16 para 3 quadros, as faltas
+aumentaram nas duas políticas. No LRU, o tempo caiu de 10.967.068 para
+9.466.621 instruções apesar do aumento de 416 para 485 faltas. O tempo
+inclui o trabalho do SO, como a busca de vítimas, as transferências de
+swap e a atualização das idades dos quadros ocupados a cada tique.
+Os contadores coletados não medem o custo de cada uma dessas operações.
+
+### 7.4. Conclusão e limites
+
+Os 5 filhos chegaram às somas esperadas e mantiveram os valores conferidos na pilha 
+e nos registradores depois de preempções, faltas de página e retomadas. Nos cenários 
+com 16 e 3 quadros, também foi possível verificar a gravação das páginas de dados e 
+pilha dos 5 filhos no swap.
+
+Os resultados indicam que a utilização da `pilha_sistema` compartilhada não comprometeu a 
+preservação do contexto dos processos nos cenários testados, pois cada processo possui seu 
+próprio contexto armazenado no PCB e sua própria pilha virtual de usuário.
+
+Para realizar os testes, não foram feitas alterações na lógica do kernel, da BIOS ou do simulador. 
+Foram adicionados apenas os programas de teste, os scripts de execução e validação e as respectivas métricas.
+
+Essa organização da pilha de sistema depende de não ocorrerem atendimentos aninhados que sobrescrevam informações 
+ainda necessárias e de não haver funções do kernel que precisem permanecer suspensas entre trocas de contexto.

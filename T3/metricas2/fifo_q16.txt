@@ -1,0 +1,79 @@
+A OK
+B OK
+C OK
+D OK
+E OK
+
+=============== METRICAS DO SO ===============
+escalonador=prioridade quantum=4 intervalo=20000
+substituicao=fifo quadros_usuario=16
+tempos em instrucoes; media de resposta truncada
+processos_criados=6 preempcoes=90 faltas_atendidas=273
+tempo_total=7757764 tempo_ocioso=271437
+interrupcoes por vetor:
+  vetor=0 quantidade=0
+  vetor=1 quantidade=0
+  vetor=2 quantidade=0
+  vetor=3 quantidade=0
+  vetor=4 quantidade=0
+  vetor=5 quantidade=273
+  vetor=6 quantidade=0
+  vetor=7 quantidade=50
+  vetor=8 quantidade=1
+  vetor=9 quantidade=0
+  vetor=10 quantidade=387
+  vetor=11 quantidade=0
+  vetor=12 quantidade=0
+  vetor=13 quantidade=0
+  vetor=14 quantidade=0
+  vetor=15 quantidade=0
+historico dos processos:
+
+PID=1 terminado
+  criacao=12396 termino=7757764 retorno=7745368
+  preempcoes=1 faltas_atendidas=2
+  pronto: entradas=7 tempo=56487
+  bloqueado: entradas=5 tempo=7585090
+  executando: entradas=7 tempo=103791
+  resposta_media=2744 amostras=5
+
+PID=2 terminado
+  criacao=30269 termino=7579182 retorno=7548913
+  preempcoes=18 faltas_atendidas=54
+  pronto: entradas=20 tempo=5910700
+  bloqueado: entradas=1 tempo=302269
+  executando: entradas=20 tempo=1335944
+  resposta_media=4921 amostras=1
+
+PID=3 terminado
+  criacao=45760 termino=7610332 retorno=7564572
+  preempcoes=17 faltas_atendidas=53
+  pronto: entradas=20 tempo=5849315
+  bloqueado: entradas=2 tempo=377247
+  executando: entradas=20 tempo=1338010
+  resposta_media=127292 amostras=2
+
+PID=4 terminado
+  criacao=61318 termino=7636278 retorno=7574960
+  preempcoes=17 faltas_atendidas=53
+  pronto: entradas=20 tempo=5696400
+  bloqueado: entradas=2 tempo=547051
+  executando: entradas=20 tempo=1331509
+  resposta_media=43574 amostras=2
+
+PID=5 terminado
+  criacao=76943 termino=7728459 retorno=7651516
+  preempcoes=19 faltas_atendidas=58
+  pronto: entradas=21 tempo=5995313
+  bloqueado: entradas=1 tempo=278048
+  executando: entradas=21 tempo=1378155
+  resposta_media=318196 amostras=1
+
+PID=6 terminado
+  criacao=90086 termino=7751089 retorno=7661003
+  preempcoes=18 faltas_atendidas=53
+  pronto: entradas=21 tempo=5977120
+  bloqueado: entradas=2 tempo=344470
+  executando: entradas=21 tempo=1339413
+  resposta_media=81115 amostras=2
+=============== FIM DAS METRICAS ===============

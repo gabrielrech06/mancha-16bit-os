@@ -1,0 +1,7 @@
+# envia as 5 letras juntas, depois dos filhos bloquearem na leitura.
+# o SO entrega as letras na ordem da tabela de processos!!!
+600000 A
+600000 B
+600000 C
+600000 D
+600000 E

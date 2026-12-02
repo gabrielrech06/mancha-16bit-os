@@ -1,0 +1,15 @@
+disco=disco.img
+programa=t3.mob
+roteiro=entrada.txt
+limite=15000000
+entrada instrucao=600000 byte=0x41
+entrada instrucao=600000 byte=0x42
+entrada instrucao=600000 byte=0x43
+entrada instrucao=600000 byte=0x44
+entrada instrucao=600000 byte=0x45
+resultado=halt instrucoes=5582400 entradas_enviadas=5 entradas_previstas=5
+troca_pid2=0000
+troca_pid3=0000
+troca_pid4=0000
+troca_pid5=0000
+troca_pid6=0000
