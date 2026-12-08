@@ -1,0 +1,45 @@
+T3: excecao 5 (pagina ausente) pid=2 ip salvo=0x0004
+OK
+T3: excecao 5 (pagina ausente) pid=1 ip salvo=0x0044
+
+=============== METRICAS DO SO ===============
+escalonador=prioridade quantum=4 intervalo=20000
+substituicao=lru quadros_usuario=33
+tempos em instrucoes; media de resposta truncada
+processos_criados=2 preempcoes=0 faltas_atendidas=2
+tempo_total=55927 tempo_ocioso=1580
+interrupcoes por vetor:
+  vetor=0 quantidade=0
+  vetor=1 quantidade=0
+  vetor=2 quantidade=0
+  vetor=3 quantidade=0
+  vetor=4 quantidade=0
+  vetor=5 quantidade=4
+  vetor=6 quantidade=0
+  vetor=7 quantidade=5
+  vetor=8 quantidade=0
+  vetor=9 quantidade=0
+  vetor=10 quantidade=2
+  vetor=11 quantidade=0
+  vetor=12 quantidade=0
+  vetor=13 quantidade=0
+  vetor=14 quantidade=0
+  vetor=15 quantidade=0
+historico dos processos:
+
+PID=1 terminado
+  criacao=12396 termino=55927 retorno=43531
+  preempcoes=0 faltas_atendidas=1
+  pronto: entradas=2 tempo=2496
+  bloqueado: entradas=1 tempo=11855
+  executando: entradas=2 tempo=29180
+  resposta_media=1678 amostras=1
+
+PID=2 terminado
+  criacao=30254 termino=45080 retorno=14826
+  preempcoes=0 faltas_atendidas=1
+  pronto: entradas=1 tempo=5410
+  bloqueado: entradas=0 tempo=0
+  executando: entradas=1 tempo=9416
+  resposta_media=- (sem amostras) amostras=0
+=============== FIM DAS METRICAS ===============

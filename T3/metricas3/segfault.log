@@ -1,0 +1,5 @@
+disco=disco.img
+programa=base/t3.mob
+roteiro=nenhum
+limite=1000000
+resultado=halt instrucoes=277610 entradas_enviadas=0 entradas_previstas=0
