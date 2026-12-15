@@ -5,10 +5,9 @@
 # (seu exemplo exemplos/multitarefa_c/ tem um escalonador escrito em C,
 # compilado pelo mcc).
 
-.PHONY: all simulador_completo compilador_c bios_mancha t2 executar-t2 \
-	clean clean-simulador_completo clean-compilador_c clean-bios_mancha clean-t2
+.PHONY: all simulador_completo compilador_c bios_mancha t2 executar-t2 t3 executar-t3 clean clean-simulador_completo clean-compilador_c clean-bios_mancha clean-t2 clean-t3
 
-all: simulador_completo compilador_c bios_mancha t2
+all: simulador_completo compilador_c bios_mancha t2 t3
 
 simulador_completo:
 	$(MAKE) -C simulador_completo all
@@ -19,7 +18,7 @@ compilador_c: simulador_completo
 bios_mancha: simulador_completo compilador_c
 	$(MAKE) -C bios_mancha all
 
-clean: clean-t2 clean-compilador_c clean-bios_mancha clean-simulador_completo
+clean: clean-t3 clean-t2 clean-compilador_c clean-bios_mancha clean-simulador_completo
 
 clean-simulador_completo:
 	$(MAKE) -C simulador_completo clean
@@ -62,3 +61,14 @@ executar-t2: t2
 
 clean-t2:
 	$(MAKE) -C T2 clean
+
+# atalhos para o T3
+# make t3, make executar-t3
+t3: bios_mancha
+	$(MAKE) -C T3 all
+
+executar-t3: t3
+	$(MAKE) -C T3 executar
+
+clean-t3:
+	$(MAKE) -C T3 clean

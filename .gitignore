@@ -5,9 +5,18 @@
 *.mob
 # saídas dos atalhos para trabalhos
 /build/
+/T2/testes/bin/
+/T3/build/
 # assembly gerado pelo compilador C
 /compilador_c/exemplos/*.asm
 /compilador_c/rt/biblioteca.asm
 /T2/kernel.asm
 /T2/programas.asm
 /T2/tempo.asm
+# gerados pelos exemplos da BIOS
+/bios_mancha/exemplos/*/disco.img
+/bios_mancha/exemplos/*/*.bin
+/bios_mancha/exemplos/paginacao_disco_c/kernel.asm
+/bios_mancha/exemplos/paginacao_disco_c/processoA.asm
+/bios_mancha/exemplos/paginacao_disco_c/processoB.asm
+/bios_mancha/exemplos/paginacao_usuario_c/kernel.asm
